@@ -1,0 +1,60 @@
+{
+  "name": "dsh-batch-operations",
+  "version": "2.5.0",
+  "private": true,
+  "type": "module",
+  "description": "DSH batch operations with three subpages: policy-aware updates, list and custom-group management with localized plugin titles, bilingual search and per-plugin enable/disable controls, and a dedicated policy and safety workbench; includes restart-persistent fold preferences, durable history, recovery inbox, safe undo and a built-in searchable manual with interactive visual tours.",
+  "license": "MIT",
+  "author": "FashichyMaxire",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/FashichyMaxire/dsh-batch-operations.git"
+  },
+  "homepage": "https://github.com/FashichyMaxire/dsh-batch-operations#readme",
+  "bugs": {
+    "url": "https://github.com/FashichyMaxire/dsh-batch-operations/issues"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "plugin-manager"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "README.md",
+    "docs",
+    "src"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/*.test.mjs",
+    "pack:local": "node scripts/build.mjs && pnpm pack"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "marked": "^18.4.2"
+  },
+  "dependencies": {
+    "zod": "^4.1.12"
+  },
+  "engines": {
+    "dsh": ">=0.2.0-rc.1"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": []
+    }
+  }
+}

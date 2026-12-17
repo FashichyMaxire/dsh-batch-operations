@@ -1,0 +1,7 @@
+node_modules/
+*.tgz
+dist/
+e2e/
+_inspect-marked.mjs
+*.log
+.DS_Store

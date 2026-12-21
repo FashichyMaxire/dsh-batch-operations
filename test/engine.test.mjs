@@ -93,6 +93,7 @@ const {
   MANUAL_DATA,
   GUIDES,
   guideById,
+  firstVisibleGuideTarget,
   searchManual,
   manualExcerpt,
   HELP_CSS,
@@ -3189,8 +3190,8 @@ test('manual search supports Chinese terms, multi-keyword AND results and releva
 })
 
 test('visual guides are read-only scenarios whose targets all exist in the rendered UI sources', () => {
-  assert.deepEqual(GUIDES.map((guide) => guide.id), ['update', 'incompatible', 'manage', 'custom-groups', 'workbench'])
-  const sources = ['legacy.js', 'index.js'].map((name) => readFileSync(path.resolve(import.meta.dirname, '..', 'src', 'client', name), 'utf8')).join('\n')
+  assert.deepEqual(GUIDES.map((guide) => guide.id), ['update', 'incompatible', 'repair', 'recycle', 'manage', 'custom-groups', 'workbench'])
+  const sources = ['legacy.js', 'index.js', 'repair-ui.js', 'recycle-bin-ui.js'].map((name) => readFileSync(path.resolve(import.meta.dirname, '..', 'src', 'client', name), 'utf8')).join('\n')
   const marker = /(?:'data-dshbo-guide'|data-dshbo-guide)\s*:\s*['"]([a-z0-9-]+)['"]/g
   const targets = new Set(Array.from(sources.matchAll(marker), (match) => match[1]))
   for (const guide of GUIDES) {
@@ -3198,7 +3199,7 @@ test('visual guides are read-only scenarios whose targets all exist in the rende
     assert.ok(guide.steps.length >= 3)
     for (const step of guide.steps) {
       assert.ok(targets.has(step.target), `guide target missing in UI: ${guide.id}/${step.target}`)
-      assert.ok([undefined, null, 'update', 'manage', 'workbench'].includes(step.tab))
+      assert.ok([undefined, null, 'update', 'manage', 'workbench', 'trash'].includes(step.tab))
       assert.ok(step.title && step.body)
       // Steps contain explanatory copy only; there is deliberately no action/onClick/handler data.
       assert.deepEqual(Object.keys(step).sort(), ['body', 'note', 'tab', 'manageView', 'target', 'title'].filter((key) => key in step).sort())
@@ -3210,6 +3211,12 @@ test('visual guides are read-only scenarios whose targets all exist in the rende
   assert.deepEqual(guideById('custom-groups').steps.map((step) => step.manageView), ['groups', 'groups', 'groups', 'groups'])
   assert.ok(guideById('custom-groups').steps.every((step) => step.tab === 'manage'))
   assert.ok(guideById('workbench').steps.every((step) => step.tab === 'workbench'))
+  assert.equal(guideById('repair').badge, '2.6–2.8')
+  assert.equal(guideById('recycle').badge, '2.8')
+  assert.deepEqual(guideById('repair').steps.map((step) => step.target), ['repair-panel', 'repair-strategy', 'repair-candidates', 'repair-run', 'repair-outcome'])
+  assert.deepEqual(guideById('recycle').steps.map((step) => step.target), ['recycle-overview', 'recycle-search', 'recycle-records', 'recycle-actions'])
+  assert.ok(guideById('repair').steps.every((step) => step.tab === 'workbench' && step.manageView === undefined))
+  assert.ok(guideById('recycle').steps.every((step) => step.tab === 'trash' && step.manageView === undefined))
 })
 
 test('visual guide progress does not write to plugin-manager or execute confirmation callbacks', () => {
@@ -3232,15 +3239,29 @@ test('help overlays leave room for the DSH window caption and floating controls'
   assert.ok(drawerRule, 'help drawer CSS rule should exist')
   assert.match(drawerRule, /top:max\(52px,calc\(env\(titlebar-area-height,0px\) \+ 12px\)\)/)
   assert.match(drawerRule, /border-top-left-radius:16px/)
+  assert.match(drawerRule, /background-color:var\(--dsw-alias-button-elevated-fill,#fff\)/)
+  assert.match(drawerRule, /background-image:linear-gradient\(var\(--dsw-alias-bg-base,transparent\)/)
 
   const popoverRule = HELP_CSS.match(/\.dshbo-guide-popover\{([^}]+)\}/)?.[1] || ''
   assert.ok(popoverRule, 'guide popover CSS rule should exist')
   assert.match(popoverRule, /right:max\(24px,calc\(env\(safe-area-inset-right,0px\) \+ 136px\)\)/)
   assert.match(popoverRule, /width:min\(450px,calc\(100vw - 172px\)\)/)
+  assert.match(popoverRule, /background-color:var\(--dsw-alias-button-elevated-fill,#fff\)/)
+  assert.match(popoverRule, /background-image:linear-gradient\(var\(--dsw-alias-bg-base,transparent\)/)
 
   const narrowRule = HELP_CSS.slice(HELP_CSS.indexOf('@media (max-width:700px)'))
   assert.match(narrowRule, /bottom:calc\(162px \+ env\(safe-area-inset-bottom,0px\)\)/)
   assert.match(narrowRule, /max-height:min\(56vh,550px\)/)
+})
+
+test('guide target lookup skips hidden duplicate panes instead of treating a real target as missing', () => {
+  const node = (width, height) => ({ getBoundingClientRect: () => ({ width, height }) })
+  const hidden = node(0, 0)
+  const visible = node(888, 280)
+  assert.equal(firstVisibleGuideTarget([hidden, visible]), visible)
+  assert.equal(firstVisibleGuideTarget([{ getBoundingClientRect: () => { throw new Error('during layout') } }, visible]), visible)
+  assert.equal(firstVisibleGuideTarget([hidden]), null)
+  assert.equal(firstVisibleGuideTarget(undefined), null)
 })
 
 test('management list and groups views keep separate queries while selection stays shared', async () => {
@@ -4165,6 +4186,38 @@ test('recycle bin tab renders retention, source actions, expiry warnings and loc
   assert.ok(!text.includes('linked-plugin'))
   tree = renderRecyclePanel({ snapshot: bridgeSnapshot, query: '不存在的名字' })
   assert.match(collectText(tree).join(' '), /没有匹配的删除记录/)
+})
+
+test('new tutorial targets stay available for empty recycle results and repair panels without a completed repair', () => {
+  let tree = renderRecyclePanel({ snapshot: { offline: false, lease: null, repair: null, trash: { records: [] } } })
+  for (const target of ['recycle-overview', 'recycle-search', 'recycle-records', 'recycle-actions']) {
+    const node = findNode(tree, (candidate) => candidate.props?.['data-dshbo-guide'] === target)
+    assert.ok(node, `empty recycle bin exposes ${target}`)
+  }
+  assert.match(collectText(tree).join(' '), /「恢复插件」.*重新下载.*「清除记录」只删除/)
+
+  const state = { offline: false, repair: { config: { officialFirst: true, aiEnabled: true }, active: null, jobs: [] } }
+  const bridge = {
+    getState: () => state, subscribe: () => () => {},
+    command: async () => {}, startRepair: async () => {}, cancelRepair: async () => {}, rollbackRepair: async () => {},
+  }
+  const updater = {
+    subscribe: () => () => {}, isBusy: () => false,
+    getState: () => ({ incompatible: { active: [], disabled: [] }, scan: { phase: 'done' }, mode: 'parallel', batch: null, disable: null }),
+  }
+  const originalStore = fakeReact.useSyncExternalStore
+  fakeReact.useSyncExternalStore = (_subscribe, get) => get()
+  try {
+    const { RepairPanel, createRepairUiStore } = plugin.__testing
+    tree = RepairPanel({ bridge, updateEngine: updater, managementEngine: { isBusy: () => false }, uiStore: createRepairUiStore(), always: true })
+    for (const target of ['repair-panel', 'repair-strategy', 'repair-candidates', 'repair-outcome']) {
+      assert.ok(findNode(tree, (candidate) => candidate.props?.['data-dshbo-guide'] === target), `idle repair panel exposes ${target}`)
+    }
+    assert.match(collectText(findNode(tree, (candidate) => candidate.props?.['data-dshbo-guide'] === 'repair-outcome')).join(' '), /AI 修复成功后的手动回退入口会显示在这里/)
+  } finally {
+    if (originalStore === undefined) delete fakeReact.useSyncExternalStore
+    else fakeReact.useSyncExternalStore = originalStore
+  }
 })
 
 test('recycle bin distinguishes offline and active-operation lock notices without hiding records', () => {

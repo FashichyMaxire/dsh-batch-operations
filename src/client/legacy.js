@@ -17,14 +17,14 @@ import {
   pluginStartsWithToken,
   searchTokens,
 } from '../shared/plugin-name.mjs'
-import { HelpCenter, HELP_CSS, MANUAL_DATA, GUIDES, guideById, searchManual, manualExcerpt } from './help.js'
+import { HelpCenter, HELP_CSS, MANUAL_DATA, GUIDES, guideById, searchManual, manualExcerpt, firstVisibleGuideTarget } from './help.js'
 let activePluginStorage = null
 
 export function createLegacyPlugin(require) {
     const React = require('react')
     const h = React.createElement
     const SELF = 'dsh-batch-operations'
-    const PLUGIN_VERSION = '2.8.0'
+    const PLUGIN_VERSION = '2.8.1'
 
     const zh = (() => {
       try {
@@ -5900,6 +5900,7 @@ export function createLegacyPlugin(require) {
         MANUAL_DATA,
         GUIDES,
         guideById,
+        firstVisibleGuideTarget,
         searchManual,
         manualExcerpt,
       },

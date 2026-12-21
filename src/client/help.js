@@ -59,6 +59,31 @@ export const GUIDES = [
     ],
   },
   {
+    id: 'repair',
+    badge: '2.6–2.8',
+    title: 'AI 兼容修复与手动回退',
+    summary: '2.6–2.8：优先官方兼容更新，没有官方更新时由你确认是否让 AI 调整本地源码；成功的 AI 修复还可显式回退。',
+    steps: [
+      { target: 'repair-panel', tab: 'workbench', title: '先看 AI 兼容调整', body: '它常驻「策略与安全工作台」顶部，也会出现在「批量更新」的版本兼容性区域。这里同时列出仍启用的不兼容第三方插件，以及此前因不兼容而停用、但仍被宿主标记的第三方插件；停用项会写明成功后请求启用。', note: 'AI 本地修复不是官方版本。受保护项、官方插件、自身插件和普通停用但无不兼容诊断的插件不在此列。' },
+      { target: 'repair-strategy', tab: 'workbench', title: '选择明确处理方式', body: '「官方更新优先；没有官方更新时，允许 AI 本地调整」先用官方兼容版本，确定没有官方更新才调用模型；「直接使用 AI 本地调整」跳过官方查询和安装；「仅安装官方兼容版本」完全不调用 AI、不修改源码。处理方式保存在 Host，启动前的确认框会说明影响。', note: 'AI 使用当前 DSH 配置的默认模型，不会切换模型或授予工具。任务进行中不能切换方式；更改只影响之后的新任务。' },
+      { target: 'repair-candidates', tab: 'workbench', title: '检查并勾选不兼容插件', body: '先完成一次插件检查，本区域会列出可修复的不兼容第三方插件，或提示尚未检查。用每项复选框、全选或全不选调整名单；一次最多处理 50 个，按清单顺序逐个进行。已停用项会标注「已停用，成功后请求启用」。', note: '未知或未完成的扫描不等于没有不兼容问题。普通更新候选不会被自动加入兼容调整名单。' },
+      { target: 'repair-run', tab: 'workbench', title: '确认后一键兼容调整', body: '点击「一键兼容调整 (N)」，阅读确认框中的模式、数量、停用项数量及源码是否发送给模型后再确认。运行中可请求取消：停止尚未开始的项目并中止当前模型调用，已经开始的官方更新不会撤销。', note: '官方更新仍先查询稳定兼容版本，查询遇到网络或未知错误不会降级为 AI。这个指导只高亮按钮，不会点击或确认。' },
+      { target: 'repair-outcome', tab: 'workbench', title: '看结果，必要时手动回退', body: '任务结果在这里：官方更新成功或等待重启会分别标注；AI 修复成功显示「AI 已修复并启用」；失败会自动回退原版本并保持停用，结果不确定时不会自动续跑。仍是成功 AI 修复的插件会在「可回退的 AI 修复」出现「回退到修复前版本」按钮；确认后先停用并校验，再恢复修复前备份，完成后仍保持停用。', note: '手动回退只撤销本插件当前仍匹配快照的 AI 修改，不撤销官方更新，也不会自动重新启用或重启。文件或资格已变化时会拒绝覆盖。' },
+    ],
+  },
+  {
+    id: 'recycle',
+    badge: '2.8',
+    title: '插件回收站：找回或清除记录',
+    summary: '2.8：只保留删除成功后的 30 天轻量记录，不保存插件源文件；恢复是从原精确来源重新下载。',
+    steps: [
+      { target: 'recycle-overview', tab: 'trash', title: '打开插件回收站', body: '「插件回收站」是批量操作的第四个子页面。这里只保留最近 30 天成功删除的可恢复插件名称、版本和轻量来源信息，不保存源码文件、目录或安装包；记录由 Host 保存，到期后自动清除。', note: '它不是备份，也不是系统回收站。只有本插件的删除操作产生记录，提前删除源目录、卸载或清理回收站不会保留安装文件。' },
+      { target: 'recycle-search', tab: 'trash', title: '搜索 30 天内的删除记录', body: '在搜索框输入插件中文名、英文名、模块名或包名的任意部分，多个关键词用空格分隔并须同时命中。可点「清除搜索」恢复全部记录，或用「刷新记录」重新向 Host 读取。离线时不会把读不到记录误显示为空。', note: '搜索只筛选当前未到期的回收站记录，不会修改或恢复插件。' },
+      { target: 'recycle-records', tab: 'trash', title: '核对记录与可恢复来源', body: '每条卡片显示中文名及浅色英文名、版本、删除前启用状态、删除时间、剩余天数和到期时间。它还说明恢复方式：注册表精确版本、固定提交的 Git、可下载的原远程安装包可尝试重新下载；本地链接等没有保留源文件的来源会明确标记不能恢复。', note: '回收站为空或筛选无匹配时这里会显示对应说明，不会表示插件仍然兼容或安装包已备份。' },
+      { target: 'recycle-actions', tab: 'trash', title: '恢复或清除都要先确认', body: '对保留中且来源可恢复的记录点「恢复插件」，确认后才会按精确版本重新下载并安装，尽量保留删除前启用状态；需要批准构建脚本时不会自动批准，需重启时会提示但不会自动重启。点「清除记录」只删除该条记录，不卸载当前已安装的插件。确认框默认焦点在取消，Esc 或取消不会发送请求。', note: '恢复失败会保留记录供核对；结果未知或中途中断不会自动重试，以免重复安装。恢复或清除进行中会与其他批量写入互斥。' },
+    ],
+  },
+  {
     id: 'manage',
     title: '搜索并批量管理列表插件',
     summary: '在批量管理的「列表」视图查找插件、查看详情，并用复选框批量启用、停用或删除。',
@@ -102,6 +127,15 @@ export function guideById(id) {
 
 export function targetQuery(target) {
   return `[data-dshbo-guide="${String(target).replace(/"/g, '\\"')}"]`
+}
+
+export function firstVisibleGuideTarget(nodes) {
+  return Array.from(nodes || []).find((node) => {
+    try {
+      const box = node.getBoundingClientRect?.()
+      return box && box.width > 0 && box.height > 0
+    } catch { return false }
+  }) || null
 }
 
 function Inline({ nodes, onAnchor }) {
@@ -175,7 +209,7 @@ function GuidePicker({ onStart }) {
     h('p', { className: 'dshbo-help-lead' }, '选择一条操作路径。每一步会切换到需要的子页面，滚动并高亮页面上的真实控件；高亮只是预览，不会点击按钮或发送写入请求。'),
     GUIDES.map((guide) => h('article', { className: 'dshbo-guide-card', key: guide.id },
       h('div', null,
-        h('h3', null, guide.title),
+        h('h3', null, guide.title, guide.badge ? h('span', { className: 'dshbo-guide-badge' }, guide.badge) : null),
         h('p', null, guide.summary),
         h('small', null, `共 ${guide.steps.length} 步`)
       ),
@@ -278,7 +312,9 @@ export function HelpCenter({ mode = null, onClose, onPreviewTab, onPreviewView, 
     const locate = () => {
       if (cancelled) return
       try {
-        const target = globalThis.document?.querySelector(targetQuery(step.target))
+        // Several subpages stay mounted while hidden. The first DOM match can be
+        // a zero-sized hidden copy, so prefer the copy that is actually visible.
+        const target = firstVisibleGuideTarget(globalThis.document?.querySelectorAll?.(targetQuery(step.target)))
         if (!target) { setRect(null); setTour((current) => current && !current.missing ? { ...current, missing: true } : current); scheduleRetry(); return }
         const details = target.closest?.('details')
         if (details && 'open' in details && !(step.tab === 'workbench' && onPreviewWorkbench)) details.open = true
@@ -377,7 +413,7 @@ export const HELP_CSS = `
 .dshbo-help-launchers{display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding-top:2px}
 .dshbo-help-launchers .dshbu-btn{background:color-mix(in srgb,var(--dsw-alias-button-primary-fill,#2563eb) 7%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-button-primary-fill,#2563eb) 32%,var(--dshbu-border))}
 .dshbo-help-backdrop{position:fixed;inset:0;z-index:1010;background:rgba(15,23,42,.42)}
-.dshbo-help-drawer{box-sizing:border-box;position:fixed;z-index:1011;top:max(52px,calc(env(titlebar-area-height,0px) + 12px));right:0;bottom:0;width:min(960px,96vw);max-width:96vw;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base,#fff);color:var(--dshbu-text,#111);border-top:1px solid var(--dshbu-border);border-left:1px solid var(--dshbu-border);border-top-left-radius:16px;box-shadow:-14px 0 48px rgba(15,23,42,.18);outline:none;font-size:13px;line-height:1.6}
+.dshbo-help-drawer{box-sizing:border-box;position:fixed;z-index:1011;top:max(52px,calc(env(titlebar-area-height,0px) + 12px));right:0;bottom:0;width:min(960px,96vw);max-width:96vw;display:flex;flex-direction:column;background-color:var(--dsw-alias-button-elevated-fill,#fff);background-image:linear-gradient(var(--dsw-alias-bg-base,transparent),var(--dsw-alias-bg-base,transparent));color:var(--dshbu-text,#111);border-top:1px solid var(--dshbu-border);border-left:1px solid var(--dshbu-border);border-top-left-radius:16px;box-shadow:-14px 0 48px rgba(15,23,42,.18);outline:none;font-size:13px;line-height:1.6}
 .dshbo-help-drawer *{box-sizing:border-box}
 .dshbo-help-drawer-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:18px 22px 14px;border-bottom:1px solid var(--dshbu-border);flex:0 0 auto}
 .dshbo-help-drawer-head h2{margin:2px 0 0;font-size:20px;line-height:1.3}
@@ -421,11 +457,12 @@ export const HELP_CSS = `
 .dshbo-help-guide-picker{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
 .dshbo-guide-card{display:flex;flex-direction:column;justify-content:space-between;gap:12px;padding:15px;border:1px solid var(--dshbu-border);border-radius:12px;background:color-mix(in srgb,var(--dshbu-text,#111) 2%,transparent)}
 .dshbo-guide-card h3{margin:0 0 6px;font-size:16px}
+.dshbo-guide-badge{display:inline-block;vertical-align:middle;margin-left:7px;padding:1px 7px;border-radius:99px;font-size:10px;font-weight:650;letter-spacing:.02em;background:color-mix(in srgb,var(--dsw-alias-button-primary-fill,#2563eb) 12%,transparent);color:var(--dsw-alias-label-link,#1d6fc0)}
 .dshbo-guide-card p{margin:0 0 7px;color:var(--dshbu-muted)}
 .dshbo-guide-card small{color:var(--dshbu-muted)}
 .dshbo-guide-blocker{position:fixed;inset:0;z-index:1009;background:transparent}
 .dshbo-guide-spotlight{position:fixed;z-index:1010;border:2px solid #4493f8;border-radius:10px;box-shadow:0 0 0 9999px rgba(15,23,42,.56);pointer-events:none;transition:top .18s ease,left .18s ease,width .18s ease,height .18s ease}
-.dshbo-guide-popover{box-sizing:border-box;position:fixed;z-index:1011;right:max(24px,calc(env(safe-area-inset-right,0px) + 136px));bottom:24px;width:min(450px,calc(100vw - 172px));max-height:min(66vh,550px);overflow:auto;padding:17px 19px;border:1px solid var(--dshbu-border);border-radius:15px;background:var(--dsw-alias-bg-base,#fff);color:var(--dshbu-text,#111);box-shadow:0 18px 60px rgba(15,23,42,.3);outline:none;font-size:13px;line-height:1.6}
+.dshbo-guide-popover{box-sizing:border-box;position:fixed;z-index:1011;right:max(24px,calc(env(safe-area-inset-right,0px) + 136px));bottom:24px;width:min(450px,calc(100vw - 172px));max-height:min(66vh,550px);overflow:auto;padding:17px 19px;border:1px solid var(--dshbu-border);border-radius:15px;background-color:var(--dsw-alias-button-elevated-fill,#fff);background-image:linear-gradient(var(--dsw-alias-bg-base,transparent),var(--dsw-alias-bg-base,transparent));color:var(--dshbu-text,#111);box-shadow:0 18px 60px rgba(15,23,42,.3);outline:none;font-size:13px;line-height:1.6}
 .dshbo-guide-popover *{box-sizing:border-box}
 .dshbo-guide-popover-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
 .dshbo-guide-kicker{font-size:11px;font-weight:650;letter-spacing:.04em;color:var(--dshbu-muted)}

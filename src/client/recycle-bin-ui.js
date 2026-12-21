@@ -167,19 +167,20 @@ export function RecycleBinPanel({ bridge, managementEngine = null, active = true
 
   return h('div', { className: 'dshrb-root', 'data-dsh-batch-operations': 'recycle-bin' },
     h('style', null, RECYCLE_BIN_CSS),
-    h('div', { className: 'dshrb-head' }, h('div', null,
+    h('div', { className: 'dshrb-head' }, h('div', { 'data-dshbo-guide': 'recycle-overview' },
       h('h3', { className: 'dshrb-title' }, '插件回收站'),
       h('p', { className: 'dshrb-copy' }, '这里只保留最近30天删除的插件名称和轻量安装信息，不保存任何插件源文件或安装包。恢复会从原始精确来源重新下载；到期记录会由 Host 自动清除。'),
+      h('p', { className: 'dshrb-copy', 'data-dshbo-guide': 'recycle-actions' }, '记录出现后，每条右侧的「恢复插件」会按原精确来源重新下载并安装，「清除记录」只删除这一条回收站记录。两个操作都会先显示确认对话框，取消不会发送请求。'),
     ), h('button', { type: 'button', className: 'dshrb-btn', disabled: working || offline, onClick: () => { setNotice(null); void bridge.load() } }, '刷新记录')),
     h('div', { className: 'dshrb-toolbar', role: 'search' },
-      h('input', { className: 'dshrb-search', type: 'search', value: query, placeholder: '搜索30天内删除的插件名称、英文名或模块名…', 'aria-label': '搜索回收站插件', onChange: (event) => setQuery(event.target.value) }),
+      h('input', { className: 'dshrb-search', type: 'search', value: query, placeholder: '搜索30天内删除的插件名称、英文名或模块名…', 'aria-label': '搜索回收站插件', 'data-dshbo-guide': 'recycle-search', onChange: (event) => setQuery(event.target.value) }),
       query ? h('button', { type: 'button', className: 'dshrb-btn', onClick: () => setQuery('') }, '清除搜索') : null,
       h('span', { className: 'dshrb-meta', style: { margin: 0 } }, `当前显示 ${matched.length} / ${visible.length} 条记录`),
     ),
     offline ? h('div', { className: 'dshrb-notice dshrb-notice-warning', role: 'status' }, 'Host 状态服务暂时不可用，回收站记录无法核对或操作。已删除的插件记录仍保存在 Host；不会把离线误解为空回收站。') : null,
     snapshot.lease || snapshot.repair?.active || working ? h('div', { className: 'dshrb-notice', role: 'status' }, working ? '回收站正在处理，其他写操作已锁定。已开始的恢复会继续到返回，请勿重复点击。' : '有其他批量操作正在进行，回收站按钮暂时锁定；浏览和搜索仍可使用。') : null,
     notice ? h('div', { className: `dshrb-notice dshrb-notice-${notice.tone}`, role: 'status' }, notice.text) : null,
-    matched.length === 0
+    h('div', { 'data-dshbo-guide': 'recycle-records' }, matched.length === 0
       ? h('div', { className: 'dshrb-empty' }, h('strong', null, visible.length === 0 ? '回收站是空的' : '没有匹配的删除记录'),
           visible.length === 0 ? '通过「批量管理」删除的可恢复插件会保留记录30天。清除记录或到期后不再显示。' : '请调整关键词，或清除搜索查看30天内删除的全部记录。')
       : h('ul', { className: 'dshrb-list', 'aria-label': '已删除插件记录' }, matched.map((record) => {
@@ -204,6 +205,7 @@ export function RecycleBinPanel({ bridge, managementEngine = null, active = true
             ),
           )
         })),
+    ),
     pending && selected ? h(TrashConfirmDialog, { pending: pending.kind, record: selected, busy, error: modalError, onCancel: closeConfirm, onConfirm: confirm }) : null,
   )
 }

@@ -2,6 +2,8 @@ import React from 'react'
 import { createLegacyPlugin } from './legacy.js'
 import { decideUpdate, parseSemver, bumpBetween } from '../shared/policy.mjs'
 import { normalizeSmartGroups, validateSmartRule, evaluateSmartGroup, SMART_FIELDS } from '../shared/smart-groups.mjs'
+import { RepairPanel, createRepairUiStore, repairStrategyOf, repairCandidatesOf } from './repair-ui.js'
+import { RECYCLE_BIN_CSS, RecycleBinIndicator, RecycleBinPanel, TrashConfirmDialog } from './recycle-bin-ui.js'
 
 const h = React.createElement
 const { useEffect, useMemo, useRef, useState } = React
@@ -14,6 +16,22 @@ export function createBridge() {
   const ownerId = `page-${Date.now()}-${Math.random().toString(36).slice(2)}`
   let queue = Promise.resolve()
   const publish = (next) => { state = next; for (const fn of listeners) { try { fn() } catch {} } }
+  let repairTimer = null
+  let lastRepairId = null
+  let repairFinished = null
+  function receive(next) {
+    const activeId = next.repair?.active?.id || null
+    const previous = lastRepairId
+    publish({ ...next, loading: false, offline: false })
+    lastRepairId = activeId
+    const trashActive = next.trash?.records?.some((record) => ['restoring', 'deleting'].includes(record.status))
+    if (activeId || trashActive) {
+      if (!repairTimer) repairTimer = setInterval(() => { void load() }, 650)
+    } else if (repairTimer) {
+      clearInterval(repairTimer); repairTimer = null
+      if (previous) { try { repairFinished?.(next) } catch {} }
+    }
+  }
   async function request(path, options = {}) {
     const response = await fetch(API + path, { credentials: 'same-origin', ...options, headers: { ...(options.body ? { 'content-type': 'application/json', 'x-dsh-batch-operations': '1' } : {}), ...(options.headers || {}) } })
     const body = await response.json().catch(() => ({}))
@@ -21,7 +39,7 @@ export function createBridge() {
     return body
   }
   async function load() {
-    try { const body = await request('state'); publish({ ...body.value, loading: false, offline: false }) } catch (error) { publish({ ...state, loading: false, offline: true, error: error.message }) }
+    try { const body = await request('state'); receive(body.value) } catch (error) { publish({ ...state, loading: false, offline: true, error: error.message }) }
   }
   function enqueue(task) {
     const result = queue.then(task, task)
@@ -33,7 +51,7 @@ export function createBridge() {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
         const body = await request('command', { method: 'POST', body: JSON.stringify({ ...command, expectedRevision: state.revision }) })
-        publish({ ...body.state, loading: false, offline: false })
+        receive(body.state)
         return body.result
       } catch (error) {
         if (error.status === 409 && attempt === 0 && error.code === 'conflict') continue
@@ -51,6 +69,19 @@ export function createBridge() {
     item(operationId, index, patch) { return command({ command: 'operation.item', operationId, ownerId, index, ...patch }) },
     heartbeat(operationId) { return command({ command: 'operation.heartbeat', operationId, ownerId }) },
     finish(operationId, patch) { return command({ command: 'operation.finish', operationId, ownerId, ...patch }) },
+    async startRepair(names, config) { return enqueue(async () => { const body = await request('repair/start', { method: 'POST', body: JSON.stringify({ names, config, ownerId }) }); receive(body.state); return body }) },
+    async cancelRepair(jobId) { return enqueue(async () => { const body = await request('repair/cancel', { method: 'POST', body: JSON.stringify({ jobId }) }); await load(); return body }) },
+    async rollbackRepair(jobId, name) { return enqueue(async () => { const body = await request('repair/rollback', { method: 'POST', body: JSON.stringify({ jobId, name, ownerId }) }); receive(body.state); return body }) },
+    async deleteBundle(name, version) {
+      return enqueue(async () => {
+        const body = await request('trash/delete', { method: 'POST', body: JSON.stringify({ name, expectedVersion: version || '', ownerId }) })
+        receive(body.state)
+        return { ok: true, value: body.value }
+      })
+    },
+    async restoreTrash(id) { return enqueue(async () => { const body = await request('trash/restore', { method: 'POST', body: JSON.stringify({ id, ownerId }) }); receive(body.state); return body }) },
+    async clearTrash(id) { return enqueue(async () => { const body = await request('trash/clear', { method: 'POST', body: JSON.stringify({ id }) }); receive(body.state); return body }) },
+    setRepairFinished(fn) { repairFinished = fn },
   }
 }
 function mirrorStorage(base, bridge, source) {
@@ -239,7 +270,7 @@ function instrumentManagementEngine(engine, bridge) {
 
 const NOOP_FOLD_STATE = { collapsed: new Set() }
 const NOOP_FOLD_STORE = { subscribe: () => () => {}, getState: () => NOOP_FOLD_STATE }
-function Hub({ bridge, updateEngine, managementEngine, policyDecisions, onShowTab, foldStore = null, guideSection = null }) {
+function Hub({ bridge, updateEngine, managementEngine, policyDecisions, onShowTab, foldStore = null, guideSection = null, repairUi = null }) {
   const snapshot = React.useSyncExternalStore(bridge.subscribe, bridge.getState, bridge.getState)
   const activeFoldStore = foldStore || NOOP_FOLD_STORE
   const folded = React.useSyncExternalStore(activeFoldStore.subscribe, activeFoldStore.getState, activeFoldStore.getState)
@@ -422,6 +453,7 @@ function Hub({ bridge, updateEngine, managementEngine, policyDecisions, onShowTa
     h('h3', { style: { margin: '0 0 4px', fontSize: 18 } }, '策略与安全工作台'),
     h('p', { style: { opacity: .72, margin: '0 0 8px' } }, `Host 持久化修订 ${snapshot.revision}${snapshot.offline ? ' · 离线（仅旧版本地功能可用）' : ''} · 启动 #${snapshot.bootCount || 1}`),
     message ? h('div', { role: 'status', style: { padding: '7px 10px', background: 'rgba(36,123,191,.1)', borderRadius: 7, marginBottom: 8 } }, message) : null,
+    repairUi ? h(RepairPanel, { bridge, updateEngine, managementEngine, uiStore: repairUi, always: true, showAdvanced: true }) : null,
     h('details', foldProps('policy', true), h('summary', { style: { cursor: 'pointer', fontWeight: 600 }, 'data-dshbo-guide': 'workbench-policy' }, '更新策略'),
       h('div', { style: { padding: '8px 0' } }, '自动选择的最高跨度为：', ['major', 'minor', 'patch'].map((mode) => h('button', { key: mode, style: { ...button, fontWeight: policy.maxBump === mode ? 700 : 400 }, disabled: busy, onClick: () => savePolicy({ ...policy, maxBump: mode }) }, mode === 'major' ? '重大/全部' : mode === 'minor' ? '次版本及补丁' : '仅补丁'))),
       h('p', { style: { opacity: .7, margin: '4px 0' } }, '默认 major。major 不跳过破坏性大版本；minor 仅在同主版本内；patch 仅补丁。预发布与不兼容版本始终跳过，策略限制的候选不会自动安装。'),
@@ -521,7 +553,7 @@ function navigateManager(engine, names) {
 }
 
 const legacyTemplate = createLegacyPlugin(require)
-export const __testing = { ...legacyTemplate.__testing, Hub, createBridge, instrumentUpdateEngine, instrumentDisableIncompatible, instrumentManagementEngine }
+export const __testing = { ...legacyTemplate.__testing, Hub, RepairPanel, createRepairUiStore, repairStrategyOf, repairCandidatesOf, createBridge, instrumentUpdateEngine, instrumentDisableIncompatible, instrumentManagementEngine, RecycleBinPanel, RecycleBinIndicator, TrashConfirmDialog, RECYCLE_BIN_CSS }
 export function apply(ctx) {
   const base = legacyTemplate
   const bridge = createBridge()
@@ -542,6 +574,11 @@ export function apply(ctx) {
     const manager = ctx.remote.pluginManager
     return unwrap(await manager.setBundleEnabled(name, enabled))
   }
+  const runtime = {
+    updateEngine: null, managementEngine: null, repairUi: createRepairUiStore(),
+    repairActive: () => Boolean(bridge.getState().repair?.active),
+    trashActive: () => Boolean(bridge.getState().trash?.records?.some((record) => ['restoring', 'deleting'].includes(record.status))),
+  }
   const init = async () => {
     await bridge.load()
     const serverUi = bridge.getState().config?.ui || {}
@@ -558,7 +595,6 @@ export function apply(ctx) {
     if (runtime.updateEngine && !runtime.updateEngine.isBusy()) void runtime.updateEngine.scan()
   }
   void init()
-  const runtime = { updateEngine: null, managementEngine: null }
   base.apply(ctx, {
     storage,
     selectUpdateVersion: (list, name) => { const decision = decideUpdate(list, { policy: bridge.getState().config?.policy || {}, name: String(name || '') }); policyDecisions.set(String(name || ''), decision); return decision.allowed ? decision.target : null },
@@ -569,8 +605,17 @@ export function apply(ctx) {
       instrumentUpdateEngine(updateEngine, bridge)
       instrumentDisableIncompatible(updateEngine, bridge)
       instrumentManagementEngine(managementEngine, bridge)
+      bridge.setRepairFinished(() => {
+        if (!updateEngine.isBusy() && updateEngine.getState().scan?.phase !== 'checking') void updateEngine.scan()
+        if (managementEngine && !managementEngine.isBusy()) void managementEngine.refresh()
+      })
     },
-    extension: function BatchOperationsV2({ onShowTab, guideSection = null }) { return typeof React.useSyncExternalStore === 'function' && runtime.updateEngine ? h(Hub, { bridge, updateEngine: runtime.updateEngine, managementEngine: runtime.managementEngine, policyDecisions, onShowTab, foldStore: workbenchFoldStore, guideSection }) : null },
+    externalBusy: () => runtime.repairActive() || runtime.trashActive(),
+    removeBundle: (name, version) => bridge.deleteBundle(name, version),
+    recycleBin: function TrashTab({ active }) { return runtime.managementEngine ? h(RecycleBinPanel, { bridge, managementEngine: runtime.managementEngine, active }) : null },
+    recycleBinIndicator: function TrashIndicator() { return h(RecycleBinIndicator, { bridge }) },
+    compatRepair: function UpdateRepair({ onShowWorkbench }) { return typeof React.useSyncExternalStore === 'function' && runtime.updateEngine ? h(RepairPanel, { bridge, updateEngine: runtime.updateEngine, managementEngine: runtime.managementEngine, uiStore: runtime.repairUi, onShowWorkbench }) : null },
+    extension: function BatchOperationsV2({ onShowTab, guideSection = null }) { return typeof React.useSyncExternalStore === 'function' && runtime.updateEngine ? h(Hub, { bridge, updateEngine: runtime.updateEngine, managementEngine: runtime.managementEngine, policyDecisions, onShowTab, foldStore: workbenchFoldStore, guideSection, repairUi: runtime.repairUi }) : null },
   })
 }
 export const inject = legacyTemplate.inject

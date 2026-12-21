@@ -31,6 +31,9 @@ const fakeReact = {
     return [undefined, () => {}]
   },
   useEffect() {},
+  useRef(initial) {
+    return { current: initial }
+  },
 }
 
 const plugin = definition.factory((name) => {
@@ -93,6 +96,10 @@ const {
   searchManual,
   manualExcerpt,
   HELP_CSS,
+  RecycleBinPanel,
+  RecycleBinIndicator,
+  TrashConfirmDialog,
+  RECYCLE_BIN_CSS,
 } = plugin.__testing
 
 const flush = () => new Promise((resolve) => setImmediate(resolve))
@@ -2572,6 +2579,7 @@ test('unified shell remembers the active subpage when native details unmount and
     assert.deepEqual(panels.map((panel) => ({ id: panel.id, hidden: panel.hidden })), [
       { id: 'dshbo-panel-update', hidden: true },
       { id: 'dshbo-panel-manage', hidden: false },
+      { id: 'dshbo-panel-trash', hidden: true },
       { id: 'dshbo-panel-workbench', hidden: true },
     ])
   } finally {
@@ -4092,4 +4100,159 @@ test('management group folds and custom group memberships survive an engine relo
   assert.deepEqual(second.getState().customGroups.map((item) => [item.name, item.members]), [['常用', ['alpha']]])
   assert.deepEqual([...second.getState().selected], [])
   assert.deepEqual(JSON.parse(storage.getItem(FOLDED_GROUPS_STORAGE_KEY)).sort(), ['builtin', 'community', scope].sort())
+})
+
+function trashUiRecord(extra = {}) {
+  return {
+    id: 'trash-ui-1',
+    name: 'dsh-sample-tool',
+    version: '2.4.1',
+    display: { primary: '示例工具', secondary: 'Sample Tool' },
+    status: 'available',
+    wasEnabled: true,
+    sourceKind: 'registry',
+    attempts: 0,
+    deletedAt: 1700000000000,
+    createdAt: 1700000000000,
+    expiresAt: Date.now() + 25 * 86_400_000,
+    ...extra,
+  }
+}
+
+function renderRecyclePanel({ snapshot, query = '', pendingState = null }) {
+  const originalUseState = fakeReact.useState
+  const originalUseRef = fakeReact.useRef
+  let stateIndex = 0
+  const states = [0, query, pendingState, false, null, null]
+  fakeReact.useRef = (initial) => ({ current: initial })
+  fakeReact.useState = (initial) => [states[stateIndex++], () => {}]
+  try {
+    const bridge = { getState: () => snapshot, subscribe: () => () => {}, load: () => Promise.resolve(), restoreTrash: async () => {}, clearTrash: async () => {} }
+    return RecycleBinPanel({ bridge, active: true })
+  } finally {
+    fakeReact.useState = originalUseState
+    if (originalUseRef === undefined) delete fakeReact.useRef
+    else fakeReact.useRef = originalUseRef
+  }
+}
+
+test('recycle bin tab renders retention, source actions, expiry warnings and localized search', () => {
+  const record = trashUiRecord()
+  const expired = trashUiRecord({ id: 'trash-expired', name: 'expired-plugin', expiresAt: Date.now() - 1 })
+  const local = trashUiRecord({ id: 'trash-local', name: 'linked-plugin', sourceKind: 'local', display: { primary: 'linked-plugin', secondary: '' } })
+  const stale = trashUiRecord({
+    id: 'trash-unknown', name: 'broken-restore', status: 'restore-unknown', lastError: '版本不一致',
+    display: { primary: '损坏工具', secondary: 'Broken Tool' },
+  })
+  const bridgeSnapshot = { offline: false, lease: null, repair: null, trash: { records: [record, expired, local, stale] } }
+  let tree = renderRecyclePanel({ snapshot: bridgeSnapshot })
+  let text = collectText(tree).join(' ')
+  assert.match(text, /插件回收站/)
+  assert.match(text, /不保存任何插件源文件或安装包/)
+  assert.match(text, /示例工具/)
+  assert.match(text, /Sample Tool/)
+  assert.match(text, /剩余 25 天/)
+  assert.match(text, /本地来源，回收站未保存源文件，不能重新下载/)
+  assert.match(text, /上次恢复未确认/)
+  assert.ok(!text.includes('expired-plugin'), 'expired records are not shown')
+  assert.ok(RECYCLE_BIN_CSS.includes('.dshrb-dialog'))
+  assert.ok(RECYCLE_BIN_CSS.includes('focus-visible'))
+
+  tree = renderRecyclePanel({ snapshot: bridgeSnapshot, query: 'Sample Tool' })
+  text = collectText(tree).join(' ')
+  assert.match(text, /当前显示 1 \/ 3 条记录/)
+  assert.match(text, /示例工具/)
+  assert.ok(!text.includes('linked-plugin'))
+  tree = renderRecyclePanel({ snapshot: bridgeSnapshot, query: '不存在的名字' })
+  assert.match(collectText(tree).join(' '), /没有匹配的删除记录/)
+})
+
+test('recycle bin distinguishes offline and active-operation lock notices without hiding records', () => {
+  const record = trashUiRecord()
+  let text = collectText(renderRecyclePanel({ snapshot: { offline: true, trash: { records: [record] } } })).join(' ')
+  assert.match(text, /Host 状态服务暂时不可用/)
+  assert.match(text, /不会把离线误解为空回收站/)
+  text = collectText(renderRecyclePanel({ snapshot: { offline: false, lease: { kind: 'update' }, trash: { records: [record] } } })).join(' ')
+  assert.match(text, /有其他批量操作正在进行/)
+  text = collectText(renderRecyclePanel({ snapshot: { trash: { records: [{ ...record, status: 'restoring' }] } } })).join(' ')
+  assert.match(text, /回收站正在处理/)
+  assert.match(text, /正在恢复/)
+})
+
+test('trash confirmation defaults to cancel, supports Escape and backdrop, and confirms only once', () => {
+  const originalUseRef = fakeReact.useRef
+  const originalUseEffect = fakeReact.useEffect
+  const originalAdd = globalThis.addEventListener
+  const originalRemove = globalThis.removeEventListener
+  let focusCount = 0
+  let added
+  let removed
+  let effectCleanup
+  globalThis.addEventListener = (type, fn) => { if (type === 'keydown') added = fn }
+  globalThis.removeEventListener = (type, fn) => { if (type === 'keydown') removed = fn }
+  fakeReact.useRef = (initial) => ({ current: initial === null ? { focus: () => { focusCount += 1 } } : initial })
+  fakeReact.useEffect = (fn) => { effectCleanup = fn() }
+  try {
+    const record = trashUiRecord()
+    let cancels = 0
+    let confirms = 0
+    const render = (pending, busy = false) => TrashConfirmDialog({
+      pending, record, busy, error: null,
+      onCancel: () => { cancels += 1 }, onConfirm: () => { confirms += 1 },
+    })
+    let tree = render('restore')
+    let text = collectText(tree).join(' ')
+    assert.match(text, /恢复这个插件/)
+    assert.match(text, /示例工具/)
+    assert.match(text, /v2\.4\.1/)
+    assert.match(text, /注册表精确版本重新下载/)
+    assert.match(text, /不会自动批准脚本，也不会自动重启/)
+    const cancel = findNode(tree, (node) => node.type === 'button' && collectText(node).join('') === '取消')
+    assert.equal(typeof cancel.props.ref.current.focus, 'function')
+    effectCleanup()
+    assert.equal(focusCount, 1, 'the initial focus is moved to Cancel')
+    let prevented = false
+    added({ key: 'Escape', preventDefault: () => { prevented = true } })
+    assert.equal(prevented, true)
+    assert.equal(cancels, 1)
+    const overlay = tree
+    overlay.props.onMouseDown({ target: overlay, currentTarget: overlay })
+    assert.equal(cancels, 2)
+    findNode(tree, (node) => node.type === 'button' && collectText(node).join('') === '确认恢复').props.onClick()
+    assert.equal(confirms, 1)
+    assert.equal(removed, added)
+
+    tree = render('clear')
+    text = collectText(tree).join(' ')
+    assert.match(text, /清除这条回收站记录/)
+    assert.match(text, /不会卸载或再次删除当前已安装的插件/)
+    findNode(tree, (node) => node.type === 'button' && collectText(node).join('') === '确认清除').props.onClick()
+    assert.equal(confirms, 2)
+    tree = render('clear', true)
+    const confirm = findNode(tree, (node) => node.type === 'button' && collectText(node).join('') === '正在处理…')
+    assert.equal(confirm.props.disabled, true)
+    tree.props.onMouseDown({ target: tree, currentTarget: tree })
+    assert.equal(cancels, 2, 'busy dialogs ignore both backdrop and Escape')
+    let busyPrevented = false
+    added({ key: 'Escape', preventDefault: () => { busyPrevented = true } })
+    assert.equal(busyPrevented, false)
+    assert.equal(cancels, 2, 'busy dialogs ignore Escape as well as backdrop')
+  } finally {
+    fakeReact.useRef = originalUseRef
+    fakeReact.useEffect = originalUseEffect
+    globalThis.addEventListener = originalAdd
+    globalThis.removeEventListener = originalRemove
+  }
+})
+
+test('the pending restore confirmation keeps the user choices separate from action dispatch', () => {
+  const record = trashUiRecord()
+  const tree = renderRecyclePanel({ snapshot: { trash: { records: [record] } }, pendingState: { kind: 'restore', id: record.id } })
+  const text = collectText(tree).join(' ')
+  assert.match(text, /恢复这个插件/)
+  assert.match(text, /删除前的启用状态是「启用」/)
+  // No buttons or interactions have been invoked by rendering the modal.
+  assert.match(text, /取消/)
+  assert.match(text, /确认恢复/)
+  assert.equal(typeof RecycleBinIndicator, 'function')
 })

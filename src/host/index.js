@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { createStoreService, emptyState, StoreError } from './service.js'
+import { createStoreService, emptyState, normalizeStoredState, StoreError } from './service.js'
+import { createConfiguredModel, createRepairEngine, resolveRepairPaths } from './repair.js'
+import { createRecycleBinEngine } from './recycle-bin.js'
 
 const StateSchema = z.object({
-  schemaVersion: z.literal(1), revision: z.number().int().nonnegative(),
+  schemaVersion: z.number().int().positive(), revision: z.number().int().nonnegative(),
   config: z.object({ ui: z.record(z.string(), z.string()), policy: z.record(z.string(), z.unknown()), smartGroups: z.array(z.record(z.string(), z.unknown())), preferences: z.record(z.string(), z.unknown()) }),
   history: z.array(z.record(z.string(), z.unknown())), cases: z.array(z.record(z.string(), z.unknown())),
   lease: z.record(z.string(), z.unknown()).nullable(), bootId: z.string(), bootCount: z.number().int().positive(), scanCache: z.record(z.string(), z.unknown()).nullable(),
+  repair: z.record(z.string(), z.unknown()).optional(),
 }).passthrough()
 // Storage domain names only allow lowercase letters, digits and underscores.
 const domainSpec = { name: 'dsh_batch_operations', version: 1, tables: {}, global: { schema: StateSchema, initial: emptyState() } }
@@ -29,16 +32,25 @@ export const inject = ['webServer', 'storageDomain']
 export function apply(ctx) {
   let disposed = false
   let service = null
+  let repairEngine = null
+  let trashEngine = null
   let unavailable = null
   const ready = ctx.storageDomain.open(domainSpec).then(async (domain) => {
     const holder = { value: null }
     service = createStoreService({
       bootId: randomUUID(), now: Date.now,
-      read: async () => holder.value ??= cloneState(domain.global.get()),
+      read: async () => holder.value ??= normalizeStoredState(cloneState(domain.global.get())),
       write: async (state) => { holder.value = cloneState(state); await domain.global.set(cloneState(state)); holder.value = cloneState(domain.global.get()) },
     })
     await service.boot()
-    ctx.effect(() => async () => { disposed = true; await domain.close?.() })
+    trashEngine = createRecycleBinEngine({ service, manager: ctx.get?.('pluginManager') })
+    await trashEngine.recoverInterrupted().catch(() => {})
+    const paths = resolveRepairPaths(process.env)
+    repairEngine = createRepairEngine({
+      service, manager: ctx.get?.('pluginManager'), modelCall: createConfiguredModel(ctx), profileDir: paths.profileDir, backupRoot: paths.backupRoot,
+    })
+    await repairEngine.recoverInterrupted().catch(() => {})
+    ctx.effect(() => async () => { disposed = true; repairEngine?.dispose?.(); await domain.close?.() })
     return service
   }).catch((error) => { unavailable = error })
   ctx.effect(() => ctx.webServer.register({
@@ -52,10 +64,26 @@ export function apply(ctx) {
         const url = new URL(req.url || '/', 'http://localhost')
         const path = url.pathname.slice(PREFIX.length).replace(/^\/+|\/+$/g, '')
         if (req.method === 'GET' && path === 'state') return send(res, 200, { ok: true, value: await service.getState() })
+        if (req.method === 'GET' && path === 'repair/state') return send(res, 200, { ok: true, value: (await service.getState()).repair })
         if (req.method !== 'POST') return send(res, 405, { ok: false, error: { code: 'method', message: '不支持的请求方法' } })
         if (req.headers['x-dsh-batch-operations'] !== '1' || req.headers['content-type']?.split(';')[0].trim() !== 'application/json') throw new StoreError(400, 'bad-request', '缺少插件请求标头')
         const body = await readJson(req)
         if (path === 'command') return send(res, 200, { ok: true, ...(await service.command(body)) })
+        if (path === 'repair/start') return send(res, 200, { ok: true, ...(await repairEngine.start({ ...body, ownerId: body.ownerId, config: body.config || {} })) })
+        if (path === 'repair/cancel') return send(res, 200, { ok: true, ...(await repairEngine.cancel(body.jobId)) })
+        if (path === 'repair/rollback') return send(res, 200, { ok: true, ...(await repairEngine.rollback({ ...body, ownerId: body.ownerId })) })
+        if (path === 'trash/delete') {
+          const value = await trashEngine.deleteBundle(body.name, body.expectedVersion, body.ownerId)
+          return send(res, 200, { ok: true, value, state: await service.getState() })
+        }
+        if (path === 'trash/restore') {
+          const restored = await trashEngine.restore(body.id, body.ownerId)
+          return send(res, 200, { ok: true, value: restored.result, state: await service.getState() })
+        }
+        if (path === 'trash/clear') {
+          const cleared = await trashEngine.clear(body.id)
+          return send(res, 200, { ok: true, value: cleared.result, state: cleared.state })
+        }
         if (path === 'import-preview') return send(res, 200, { ok: true, value: await service.previewImport(body) })
         throw new StoreError(404, 'not-found', '未知接口')
       } catch (error) {

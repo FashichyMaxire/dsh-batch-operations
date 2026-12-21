@@ -17,7 +17,7 @@ test('用户手册可从安装包发现，按任务与操作顺序组织并保�
   assert.ok(manual.includes(`**${manifest.version}**`), '手册应标注当前安装包版本')
   for (const title of [
     '快速开始', '按目的查找功能', '批量更新', '停用不兼容插件', '批量管理已有插件',
-    '策略与安全工作台', '结果与状态对照表', '安全边界', '故障排查', '限制与术语',
+    '策略与安全工作台', '插件回收站', '结果与状态对照表', '安全边界', '故障排查', '限制与术语',
   ]) {
     assert.ok(manual.includes(title), `缺少章节或检索词：${title}`)
   }
@@ -31,11 +31,12 @@ test('用户手册可从安装包发现，按任务与操作顺序组织并保�
     '智能组', '新增智能组', '删除规则', '安全维护流程', '预览维护流程', '确认执行维护流程',
     '运行控制与历史', '安全撤销可逆项', '导出诊断 JSON', '重启恢复与问题收件箱',
     '已核对并关闭', '忽略', '导出配置 JSON', '预览导入', '确认导入',
+    '恢复插件', '清除记录', '上次恢复未确认', '只保存最近 30 天内', '不保留插件源文件、解压目录、源码备份或安装包本身',
   ]) assert.ok(manual.includes(label), `缺少实际界面名称：${label}`)
   assert.match(manual, /结果未知[\s\S]*不自动重试/)
   assert.match(manual, /不会自动重启/)
   assert.match(manual, /不会自动批准构建脚本/)
-  assert.match(manual, /批量更新\*\*、\*\*批量管理\*\*、\*\*策略与安全工作台\*\* 三个同级子页面/)
+  assert.match(manual, /批量更新\*\*、\*\*批量管理\*\*、\*\*策略与安全工作台\*\*、\*\*插件回收站\*\* 四个同级子页面/)
   assert.match(manual, /显示方式[\s\S]*列表[\s\S]*分组/)
   assert.match(manual, /切换不会清空已勾选插件/)
   assert.match(manual, /更新选择并切换到 \*\*批量管理\*\*/)
@@ -62,7 +63,7 @@ test('用户手册目录与站内链接都指向存在的显式锚点', () => {
   for (const heading of [
     'quick-start', 'task-index', 'ui-basics', 'check-mode', 'run-update', 'update-results',
     'incompatible', 'manage-search', 'manage-actions', 'custom-groups', 'policy', 'smart-groups',
-    'workflow', 'history', 'inbox', 'backup', 'status-reference', 'safety', 'troubleshooting', 'limits',
+    'workflow', 'history', 'inbox', 'backup', 'ai-repair', 'recycle-bin', 'status-reference', 'safety', 'troubleshooting', 'limits',
   ]) assert.ok(anchors.includes(heading), `目录缺少入口：#${heading}`)
 })
 

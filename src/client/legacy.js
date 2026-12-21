@@ -6,6 +6,7 @@
  * every install, compatibility check, rollback and removal stays on the Host.
  */
 import { runPool } from '../shared/pool.mjs'
+import { repairEligibility } from '../shared/compat-repair.mjs'
 import {
   accessiblePluginName,
   displayForPlugin,
@@ -23,7 +24,7 @@ export function createLegacyPlugin(require) {
     const React = require('react')
     const h = React.createElement
     const SELF = 'dsh-batch-operations'
-    const PLUGIN_VERSION = '2.5.0'
+    const PLUGIN_VERSION = '2.8.0'
 
     const zh = (() => {
       try {
@@ -769,6 +770,10 @@ export function createLegacyPlugin(require) {
           version: typeof bundle.version === 'string' ? bundle.version : '',
           issues: rawIssues.map(normalizeIncompatibility).filter(Boolean),
           diagnostic: errorText(bundle.error),
+          // A disabled plugin can be a legitimate compatibility-repair target
+          // when the Host still reports a package-level diagnosis. Keep this as
+          // a safe UI hint only; the Host revalidates every selected target.
+          repairEligible: repairEligibility(bundle, rawIssues[0]?.runtimeVersion || 'current').eligible,
         }
         if (bundle.enabled !== true) groups.disabled.push(item)
         else if (bundle.readOnlyReason != null) groups.protected.push(item)
@@ -1106,6 +1111,7 @@ export function createLegacyPlugin(require) {
             version: item.version.slice(0, 1024),
             issues,
             diagnostic: item.diagnostic.slice(0, 4096),
+            repairEligible: item.repairEligible === true,
           })
         }
         groups[group] = items
@@ -2589,6 +2595,7 @@ export function createLegacyPlugin(require) {
       groupStore = null,
       groupStorage,
       foldStorage,
+      removeBundle = null,
     } = {}) {
       const customStore = groupStore || createCustomGroupStore({ storage: groupStorage, now })
       const foldStore = createFoldStore({ storage: foldStorage })
@@ -2951,7 +2958,7 @@ export function createLegacyPlugin(require) {
           let raw
           try {
             if (action === 'delete') {
-              raw = await manager.removeBundle(item.name)
+              raw = await (removeBundle || ((name) => manager.removeBundle(name)))(item.name, item.version)
             } else {
               raw = await manager.setBundleEnabled(item.name, action === 'enable')
             }
@@ -3791,7 +3798,7 @@ export function createLegacyPlugin(require) {
       )
     }
 
-    function BatchUpdateView({ engine, active = true, canEnter = true }) {
+    function BatchUpdateView({ engine, active = true, canEnter = true, repairPanel = null }) {
       const state = useEngine(engine)
       const customGroups = Array.isArray(state.customGroups) ? state.customGroups : []
       const scan = state.scan
@@ -4400,6 +4407,7 @@ export function createLegacyPlugin(require) {
             )
           : null,
         incompatibilityCard,
+        repairPanel,
         state.disable ? h(DisableReport, { report: state.disable }) : null,
         candidates,
         report,
@@ -5581,10 +5589,11 @@ export function createLegacyPlugin(require) {
       )
     }
 
-    function BatchOperationsView({ updateEngine, managementEngine, initialTab, onTabChange, openPackage, extension = null }) {
+    function BatchOperationsView({ updateEngine, managementEngine, initialTab, onTabChange, openPackage, extension = null, compatRepair = null, recycleBin = null, recycleBinIndicator = null }) {
       const hasWorkbench = typeof extension === 'function'
+      const hasRecycleBin = typeof recycleBin === 'function'
       const [activeTab, setActiveTab] = React.useState(
-        initialTab === 'manage' || (initialTab === 'workbench' && hasWorkbench) ? initialTab : 'update',
+        initialTab === 'manage' || (initialTab === 'trash' && hasRecycleBin) || (initialTab === 'workbench' && hasWorkbench) ? initialTab : 'update',
       )
       const [helpMode, setHelpMode] = React.useState(null)
       const [previewTab, setPreviewTab] = React.useState(null)
@@ -5602,6 +5611,7 @@ export function createLegacyPlugin(require) {
       const tabs = [
         { id: 'update', label: SHELL_COPY.updates, working: updateWorking },
         { id: 'manage', label: SHELL_COPY.manage, working: managementWorking },
+        ...(hasRecycleBin ? [{ id: 'trash', label: '插件回收站', working: false }] : []),
         ...(hasWorkbench ? [{ id: 'workbench', label: SHELL_COPY.workbench, working: false }] : []),
       ]
       const helpOpen = Boolean(helpMode)
@@ -5690,6 +5700,7 @@ export function createLegacyPlugin(require) {
                 },
                 tab.label,
                 tab.working ? h('span', { className: 'dshbo-tab-dot', role: 'img', 'aria-label': SHELL_COPY.running, title: SHELL_COPY.running }) : null,
+                tab.id === 'trash' && typeof recycleBinIndicator === 'function' ? h(recycleBinIndicator) : null,
               ),
             ),
           ),
@@ -5705,6 +5716,7 @@ export function createLegacyPlugin(require) {
               engine: updateEngine,
               active: visibleTab === 'update',
               canEnter: !managementEngine.isBusy(),
+              repairPanel: compatRepair ? h(compatRepair, { onShowWorkbench: () => selectTab('workbench') }) : null,
             }),
           ),
           h(
@@ -5725,6 +5737,18 @@ export function createLegacyPlugin(require) {
               previewView: helpMode === 'guides' ? previewManageView : null,
             }),
           ),
+          hasRecycleBin
+            ? h(
+                'div',
+                {
+                  id: 'dshbo-panel-trash',
+                  role: 'tabpanel',
+                  'aria-labelledby': 'dshbo-tab-trash',
+                  hidden: visibleTab !== 'trash',
+                },
+                h(recycleBin, { active: visibleTab === 'trash' }),
+              )
+            : null,
           hasWorkbench
             ? h(
                 'div',
@@ -5775,7 +5799,7 @@ export function createLegacyPlugin(require) {
             const group = groupStore.getGroup(scope.slice('custom:'.length))
             return group ? group.members : []
           },
-          externallyBusy: () => Boolean(managementEngine?.isInternallyBusy()),
+          externallyBusy: () => Boolean(managementEngine?.isInternallyBusy()) || Boolean(hooks.externalBusy?.()),
         })
         managementEngine = createManagementEngine({
           manager: ctx.remote.pluginManager,
@@ -5783,7 +5807,8 @@ export function createLegacyPlugin(require) {
           groupStore,
           groupStorage: storage,
           foldStorage: storage,
-          externallyBusy: () => Boolean(updateEngine?.isInternallyBusy()),
+          removeBundle: hooks.removeBundle || null,
+          externallyBusy: () => Boolean(updateEngine?.isInternallyBusy()) || Boolean(hooks.externalBusy?.()),
         })
         hooks.onReady?.({ updateEngine, managementEngine, groupStore, storage })
         const uiState = { tab: 'update' }
@@ -5793,10 +5818,13 @@ export function createLegacyPlugin(require) {
             managementEngine,
             initialTab: uiState.tab,
             onTabChange: (tab) => {
-              uiState.tab = tab === 'manage' || tab === 'workbench' ? tab : 'update'
+              uiState.tab = tab === 'manage' || tab === 'trash' || tab === 'workbench' ? tab : 'update'
             },
             openPackage: props?.openPackage,
             extension: hooks.extension || null,
+            compatRepair: hooks.compatRepair || null,
+            recycleBin: hooks.recycleBin || null,
+            recycleBinIndicator: hooks.recycleBinIndicator || null,
           })
         }
         const BatchOperationsPanel = BaseOperationsPanel

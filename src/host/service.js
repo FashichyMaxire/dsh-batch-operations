@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { emptyRepair, normalizeRepairConfig } from '../shared/compat-repair.mjs'
+import { emptyTrashState, normalizeTrashState, pruneTrashState } from '../shared/recycle-bin.mjs'
 
 const UI_PREFIX = 'dsh-batch-operations:'
 const MAX_UI_VALUE = 512 * 1024
@@ -8,7 +10,19 @@ export class StoreError extends Error {
   constructor(status, code, message, state) { super(message); this.status = status; this.code = code; this.state = state }
 }
 export function emptyState() {
-  return { schemaVersion: 1, revision: 0, config: { ui: {}, policy: { maxBump: 'major', overrides: {} }, smartGroups: [], preferences: {} }, history: [], cases: [], lease: null, bootId: randomUUID(), bootCount: 1, scanCache: null }
+  return { schemaVersion: 3, revision: 0, config: { ui: {}, policy: { maxBump: 'major', overrides: {} }, smartGroups: [], preferences: {} }, history: [], cases: [], lease: null, bootId: randomUUID(), bootCount: 1, scanCache: null, repair: emptyRepair(), trash: emptyTrashState() }
+}
+export function migrateState(state) {
+  if (!state || typeof state !== 'object') return state
+  return { ...state, schemaVersion: 3, repair: { ...emptyRepair(), ...(state.repair || {}), config: normalizeRepairConfig(state.repair?.config || {}) }, trash: normalizeTrashState(state.trash) }
+}
+export function normalizeStoredState(state) {
+  const current = state && typeof state === 'object' ? state : emptyState()
+  const migrated = migrateState(current)
+  const repair = migrated.repair
+  const config = repair.config || normalizeRepairConfig({})
+  repair.config = config
+  return { ...migrated, schemaVersion: 3, repair }
 }
 function clone(value) { return JSON.parse(JSON.stringify(value)) }
 function boundedString(value, max = 2000) { return typeof value === 'string' ? value.slice(0, max) : '' }
@@ -42,7 +56,7 @@ function cleanConfig(raw) {
 function validOperation(op) {
   return op && typeof op.id === 'string' && typeof op.kind === 'string' && Array.isArray(op.items)
 }
-function caseFromOperation(op, now) {
+export function caseFromOperation(op, now) {
   const failed = op.items.filter((item) => ['failed', 'unknown', 'needs-restart'].includes(item.status))
   if (!failed.length && !op.needsRestart && op.status === 'completed') return null
   return {
@@ -64,10 +78,12 @@ export function recoverInterrupted(state, now = Date.now()) {
 }
 export function createStoreService({ read, write, now = Date.now, id = () => randomUUID(), bootId = randomUUID() }) {
   let previews = new Map()
+  let writeQueue = Promise.resolve()
   async function snapshot() { return clone(await read()) }
-  async function commit(mutator, expectedRevision) {
-    const current = await read()
-    if (expectedRevision !== undefined && expectedRevision !== current.revision) throw new StoreError(409, 'conflict', '数据已被其他页面修改，已刷新到最新状态；请确认后重试。', await snapshot())
+  async function commitNow(mutator, expectedRevision) {
+    const stored = await read()
+    if (expectedRevision !== undefined && expectedRevision !== stored.revision) throw new StoreError(409, 'conflict', '数据已被其他页面修改，已刷新到最新状态；请确认后重试。', await snapshot())
+    const current = pruneTrashState(stored.trash, now())?.records?.length === stored.trash?.records?.length ? stored : { ...stored, trash: pruneTrashState(stored.trash, now()) }
     const draft = clone(current)
     const result = await mutator(draft)
     draft.revision = current.revision + 1
@@ -76,11 +92,28 @@ export function createStoreService({ read, write, now = Date.now, id = () => ran
     await write(draft)
     return { state: await snapshot(), result: result === undefined ? null : clone(result) }
   }
+  function commit(mutator, expectedRevision) {
+    const run = writeQueue.then(() => commitNow(mutator, expectedRevision), () => commitNow(mutator, expectedRevision))
+    writeQueue = run.then(() => undefined, () => undefined)
+    return run
+  }
+  async function mutateRepair(mutator) {
+    return commit(async (draft) => {
+      draft.repair = migrateState(draft).repair
+      return mutator(draft.repair, draft)
+    })
+  }
+  async function mutateTrash(mutator) {
+    return commit(async (draft) => {
+      draft.trash = normalizeTrashState(draft.trash)
+      return mutator(draft.trash, draft)
+    })
+  }
   async function getState() {
     const current = await read()
-    if (!current.lease) return clone(current)
-    if (current.lease.expiresAt > now() && current.lease.bootId === current.bootId) return clone(current)
-    const next = recoverInterrupted(current, now())
+    let next = pruneTrashState(current.trash, now())?.records?.length === current.trash?.records?.length ? current : { ...current, trash: pruneTrashState(current.trash, now()) }
+    if (next.lease && (next.lease.expiresAt <= now() || next.lease.bootId !== next.bootId)) next = recoverInterrupted(next, now())
+    if (next === current) return clone(current)
     next.revision = current.revision + 1
     await write(next)
     return clone(next)
@@ -115,8 +148,14 @@ export function createStoreService({ read, write, now = Date.now, id = () => ran
           if (patch.preferences && typeof patch.preferences === 'object') draft.config.preferences = { ...draft.config.preferences, ...(jsonObject(patch.preferences) || {}) }
           return null
         }
+        case 'repair.update': {
+          if (!draft.repair) draft.repair = emptyRepair()
+          const patch = input.patch && typeof input.patch === 'object' && !Array.isArray(input.patch) ? input.patch : {}
+          draft.repair.config = normalizeRepairConfig({ ...(draft.repair.config || {}), ...patch })
+          return clone(draft.repair.config)
+        }
         case 'operation.begin': {
-          if (draft.lease) throw new StoreError(409, 'busy', '已有批量操作正在运行。')
+          if (draft.lease || draft.repair?.active || draft.trash?.records?.some((record) => ['deleting', 'restoring'].includes(record.status))) throw new StoreError(409, 'busy', '已有批量操作、回收站操作或兼容性调整正在运行。')
           const kind = boundedString(input.kind, 60)
           if (!kind) throw new StoreError(400, 'invalid-kind', '缺少操作类型')
           const items = Array.isArray(input.items) ? input.items.slice(0, 5000).map((item) => ({ name: boundedString(item?.name, 240), before: boundedString(item?.before, 500), after: boundedString(item?.after, 500), action: boundedString(item?.action, 60), status: 'pending', error: '' })) : []
@@ -163,7 +202,7 @@ export function createStoreService({ read, write, now = Date.now, id = () => ran
           return null
         }
         case 'history.clear': {
-          if (draft.lease) throw new StoreError(409, 'busy', '操作进行中不能清理历史')
+          if (draft.lease || draft.repair?.active || draft.trash?.records?.some((record) => ['deleting', 'restoring'].includes(record.status))) throw new StoreError(409, 'busy', '操作进行中不能清理历史')
           draft.history = []
           draft.cases = draft.cases.filter((c) => c.status === 'open')
           return null
@@ -203,5 +242,5 @@ export function createStoreService({ read, write, now = Date.now, id = () => ran
     await write(draft)
     return clone(draft)
   }
-  return { boot, getState, command, previewImport, bootId }
+  return { boot, getState, command, previewImport, mutateRepair, mutateTrash, bootId }
 }

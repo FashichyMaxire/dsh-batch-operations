@@ -24,6 +24,10 @@ const RECYCLE_BIN_CSS = `
 .dshrb-notice-warning{border-color:color-mix(in srgb,#d68a00 32%,transparent);background:color-mix(in srgb,#d68a00 9%,transparent)}
 .dshrb-notice-error{border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#d33) 32%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#d33) 9%,transparent);color:var(--dsw-alias-state-error-primary,#b42318)}
 .dshrb-notice-success{border-color:color-mix(in srgb,#1d9a63 32%,transparent);background:color-mix(in srgb,#1d9a63 9%,transparent)}
+.dshrb-observer{display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:8px 11px;margin:0 0 11px;border:1px solid var(--dshbu-border);border-radius:9px;color:var(--dshbu-muted);font-size:12px;line-height:1.6}
+.dshrb-observer-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#1d9a63;flex:none}
+.dshrb-observer-dot-pending{background:#d68a00}
+.dshrb-observer-dot-off{background:var(--dshbu-muted)}
 .dshrb-list{display:flex;flex-direction:column;gap:10px;margin:0;padding:0;list-style:none}
 .dshrb-card{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;padding:13px 14px;border:1px solid var(--dshbu-border);border-radius:12px;background:var(--dsw-alias-bg-base,transparent)}
 .dshrb-main{min-width:0;flex:1 1 320px}
@@ -35,6 +39,7 @@ const RECYCLE_BIN_CSS = `
 .dshrb-badge-good{background:color-mix(in srgb,#1d9a63 13%,transparent);color:#168253}
 .dshrb-badge-warn{background:color-mix(in srgb,#d68a00 14%,transparent);color:#986000}
 .dshrb-badge-err{background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#d33) 12%,transparent);color:var(--dsw-alias-state-error-primary,#b42318)}
+.dshrb-origin-badge{color:var(--dsw-alias-label-link,#1d6fc0);background:color-mix(in srgb,var(--dsw-alias-button-primary-fill,#247bbf) 10%,transparent)}
 .dshrb-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end;flex:0 1 auto}
 .dshrb-empty{padding:28px 18px;text-align:center;border:1px dashed var(--dshbu-border);border-radius:12px;color:var(--dshbu-muted);line-height:1.8}
 .dshrb-empty strong{display:block;color:var(--dshbu-text);font-size:14px;margin-bottom:4px}
@@ -122,8 +127,16 @@ export function RecycleBinPanel({ bridge, managementEngine = null, active = true
   const [busy, setBusy] = React.useState(false)
   const [modalError, setModalError] = React.useState(null)
   const [notice, setNotice] = React.useState(null)
+  React.useEffect(() => {
+    if (!active) return undefined
+    void bridge.load()
+    const timer = setInterval(() => { void bridge.load() }, 2500)
+    return () => clearInterval(timer)
+  }, [bridge, active])
   const now = Date.now()
   const records = snapshot.trash?.records || []
+  const pendingRemovals = snapshot.trash?.pending || []
+  const observer = snapshot.trash?.observer || null
   const visible = records.filter((record) => {
     if (record.status === 'deleting') return false
     if (record.status === 'restoring') return true
@@ -169,7 +182,7 @@ export function RecycleBinPanel({ bridge, managementEngine = null, active = true
     h('style', null, RECYCLE_BIN_CSS),
     h('div', { className: 'dshrb-head' }, h('div', { 'data-dshbo-guide': 'recycle-overview' },
       h('h3', { className: 'dshrb-title' }, '插件回收站'),
-      h('p', { className: 'dshrb-copy' }, '这里只保留最近30天删除的插件名称和轻量安装信息，不保存任何插件源文件或安装包。恢复会从原始精确来源重新下载；到期记录会由 Host 自动清除。'),
+      h('p', { className: 'dshrb-copy' }, '这里只保留最近30天确认删除的插件名称和轻量安装信息，不保存任何插件源文件或安装包。通过「批量管理」、DSH 的已安装页面或插件市场经插件管理器实际移除的删除会自动记录；恢复会从原始精确来源重新下载，到期记录会由 Host 自动清除。'),
       h('p', { className: 'dshrb-copy', 'data-dshbo-guide': 'recycle-actions' }, '记录出现后，每条右侧的「恢复插件」会按原精确来源重新下载并安装，「清除记录」只删除这一条回收站记录。两个操作都会先显示确认对话框，取消不会发送请求。'),
     ), h('button', { type: 'button', className: 'dshrb-btn', disabled: working || offline, onClick: () => { setNotice(null); void bridge.load() } }, '刷新记录')),
     h('div', { className: 'dshrb-toolbar', role: 'search' },
@@ -177,19 +190,32 @@ export function RecycleBinPanel({ bridge, managementEngine = null, active = true
       query ? h('button', { type: 'button', className: 'dshrb-btn', onClick: () => setQuery('') }, '清除搜索') : null,
       h('span', { className: 'dshrb-meta', style: { margin: 0 } }, `当前显示 ${matched.length} / ${visible.length} 条记录`),
     ),
+    observer ? h('div', { className: 'dshrb-observer', 'data-dshbo-guide': 'recycle-observer', role: 'status' },
+      h('span', { className: `dshrb-observer-dot ${observer.enabled ? (pendingRemovals.length || observer.lastError ? 'dshrb-observer-dot-pending' : '') : 'dshrb-observer-dot-off'}` }),
+      observer.enabled
+        ? h('span', null, pendingRemovals.length
+          ? `自动记录已开启 · 正在确认 ${pendingRemovals.length} 项最近删除，确认未重新安装后才加入回收站。`
+          : '自动记录已开启 · DSH 页面或插件市场经插件管理器删除的插件会自动核对并记录。')
+        : h('span', null, '自动记录当前未启用（只显示通过「批量管理」删除的插件）。'),
+      observer.lastError ? h('span', { style: { color: 'var(--dsw-alias-state-error-primary,#b42318)' } }, `最近一次核对未成功：${observer.lastError}。记录保留，等待下次核对。`) : null,
+    ) : null,
     offline ? h('div', { className: 'dshrb-notice dshrb-notice-warning', role: 'status' }, 'Host 状态服务暂时不可用，回收站记录无法核对或操作。已删除的插件记录仍保存在 Host；不会把离线误解为空回收站。') : null,
     snapshot.lease || snapshot.repair?.active || working ? h('div', { className: 'dshrb-notice', role: 'status' }, working ? '回收站正在处理，其他写操作已锁定。已开始的恢复会继续到返回，请勿重复点击。' : '有其他批量操作正在进行，回收站按钮暂时锁定；浏览和搜索仍可使用。') : null,
     notice ? h('div', { className: `dshrb-notice dshrb-notice-${notice.tone}`, role: 'status' }, notice.text) : null,
     h('div', { 'data-dshbo-guide': 'recycle-records' }, matched.length === 0
-      ? h('div', { className: 'dshrb-empty' }, h('strong', null, visible.length === 0 ? '回收站是空的' : '没有匹配的删除记录'),
-          visible.length === 0 ? '通过「批量管理」删除的可恢复插件会保留记录30天。清除记录或到期后不再显示。' : '请调整关键词，或清除搜索查看30天内删除的全部记录。')
+      ? h('div', { className: 'dshrb-empty' }, h('strong', null, visible.length === 0 ? (pendingRemovals.length ? '正在确认最近删除的插件' : '回收站是空的') : '没有匹配的删除记录'),
+          visible.length === 0 ? (pendingRemovals.length
+            ? '短暂等待后会再次检查插件清单；如果已经更新成新版本、重新安装或回退，不会留下删除记录。'
+            : '通过「批量管理」或 DSH 页面、插件市场实际删除的插件会在这里保留记录30天。清除记录或到期后不再显示。')
+            : '请调整关键词，或清除搜索查看30天内删除的全部记录。')
       : h('ul', { className: 'dshrb-list', 'aria-label': '已删除插件记录' }, matched.map((record) => {
           const restorable = isTrashRecordRestorable(record)
           const statusBadge = record.status === 'restoring' ? '正在恢复' : record.status === 'restore-unknown' ? '上次恢复未确认' : restorable ? '保留中' : '仅保留记录'
           const tone = record.status === 'restore-unknown' ? 'err' : record.status === 'restoring' ? 'warn' : restorable ? 'good' : ''
-          return h('li', { key: record.id, className: 'dshrb-card', 'data-trash-record': record.id },
+          const observed = record.captureOrigin === 'observed'
+          return h('li', { key: record.id, className: 'dshrb-card', 'data-trash-record': record.id, 'data-trash-origin': record.captureOrigin || 'batch' },
             h('div', { className: 'dshrb-main' },
-              h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 10px' } }, h(RetainedPluginName, { record }), h('span', { className: `dshrb-badge dshrb-badge-${tone}` }, statusBadge)),
+              h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 10px' } }, h(RetainedPluginName, { record }), h('span', { className: `dshrb-badge dshrb-badge-${tone}` }, statusBadge), observed ? h('span', { className: 'dshrb-badge dshrb-origin-badge' }, '自动记录 · DSH 页面或插件市场') : null),
               h('div', { className: 'dshrb-line' }, h('span', { className: 'dshrb-code' }, 'v' + (record.version || '未知')), h('span', null, '删除前：' + (record.wasEnabled ? '已启用' : '已停用')), h('span', null, sourceDescription(record))),
               h('div', { className: 'dshrb-line' }, h('span', null, '删除于 ' + formatDate(record.deletedAt || record.createdAt)), h('span', null, retentionLabel(record, now))),
               record.lastError ? h('div', { className: 'dshrb-notice dshrb-notice-warning' }, record.lastError) : null,

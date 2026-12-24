@@ -1,9 +1,9 @@
 {
   "name": "dsh-batch-operations",
-  "version": "2.8.2",
+  "version": "2.9.0",
   "private": true,
   "type": "module",
-  "description": "DSH batch operations with four subpages, durable policy-aware updates, localized plugin titles and bilingual search, grouped and per-plugin management, a policy and safety workbench, and a 30-day metadata-only recycle bin. Includes official-first/ai-only/official-only compatibility handling for incompatible third-party packages including previously disabled ones, backup and manual rollback of successful AI repairs, durable history, recovery inbox, safe undo and a built-in searchable manual with visual tours.",
+  "description": "DSH batch operations with four subpages, durable policy-aware updates, localized plugin titles and bilingual search, grouped and per-plugin management, a policy and safety workbench, and a 30-day metadata-only recycle bin that also observes removals performed through DSH plugin manager operations on native pages and the marketplace. Includes official-first/ai-only/official-only compatibility handling for incompatible third-party packages including previously disabled ones, backup and manual rollback of successful AI repairs, durable history, recovery inbox, safe undo and a built-in searchable manual with visual tours.",
   "license": "MIT",
   "author": "FashichyMaxire",
   "repository": {

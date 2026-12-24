@@ -3,9 +3,12 @@ import { parseSemver } from './policy.mjs'
 
 /** A deleted plugin stays visible for this long. The trash never stores its files. */
 export const TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
+export const TRASH_STATE_VERSION = 2
 export const TRASH_SOURCE_KINDS = Object.freeze(['registry', 'git-pinned', 'remote-tarball', 'local', 'unknown'])
 export const TRASH_STATUSES = Object.freeze(['deleting', 'available', 'restoring', 'restore-unknown'])
+export const TRASH_CAPTURE_ORIGINS = Object.freeze(['batch', 'observed'])
 const MAX_RECORDS = 1000
+const MAX_PENDING_REMOVALS = 200
 const PKG_NAME = /^(?:@[a-zA-Z0-9][a-zA-Z0-9._~-]*\/)?[a-zA-Z0-9][a-zA-Z0-9._~-]*$/
 // Git installs are restorable only when the recorded reference pins a commit.
 const PINNED_GIT = /^(?:github:|gitlab:|bitbucket:|git\+https?:|git\+ssh:)[^\s#\\]+#[0-9a-fA-F]{40}(?:#[^\s]*)?$/
@@ -24,7 +27,10 @@ function safePinnedGit(source) {
 }
 
 export function emptyTrashState() {
-  return { version: 1, records: [] }
+  return {
+    version: TRASH_STATE_VERSION, records: [], pending: [],
+    observer: { enabled: false, lastEventAt: null, lastConfirmedAt: null, lastError: null },
+  }
 }
 
 function text(value, max = 240) {
@@ -58,7 +64,7 @@ export function classifyRestoreSource(bundle) {
 }
 
 /** Keep only lightweight, explicitly recognized metadata; never copy package bytes. */
-export function trashRecordFromBundle(bundle, { id, now = Date.now() } = {}) {
+export function trashRecordFromBundle(bundle, { id, now = Date.now(), captureOrigin = 'batch' } = {}) {
   const name = text(bundle?.name, 240)
   if (!name || typeof id !== 'string' || !id) return null
   const when = Number.isFinite(now) ? now : Date.now()
@@ -67,6 +73,7 @@ export function trashRecordFromBundle(bundle, { id, now = Date.now() } = {}) {
     id: id.slice(0, 120), name, display: displayForPlugin(bundle, name), moduleName: text(bundle?.moduleName, 240) || null,
     version: text(bundle?.version, 120), wasEnabled: bundle?.enabled === true, ...source, status: 'deleting', createdAt: when,
     deletedAt: null, expiresAt: null, attempts: 0, lastError: null, lastAttemptAt: null, pendingBuilds: [],
+    captureOrigin: captureOrigin === 'observed' ? 'observed' : 'batch',
   }
 }
 
@@ -78,6 +85,7 @@ export function normalizeTrashRecord(raw) {
   const record = {
     id, name, display: normalizePluginDisplay(raw.display, name), moduleName: text(raw.moduleName, 240) || null,
     version: text(raw.version, 120), wasEnabled: raw.wasEnabled === true, sourceKind,
+    captureOrigin: raw.captureOrigin === 'observed' ? 'observed' : 'batch',
     status: raw.status, createdAt, deletedAt: stamp(raw.deletedAt), expiresAt: null,
     attempts: Number.isInteger(raw.attempts) && raw.attempts >= 0 ? Math.min(raw.attempts, 1000) : 0,
     lastError: text(raw.lastError, 1000) || null, lastAttemptAt: stamp(raw.lastAttemptAt),
@@ -94,13 +102,38 @@ export function normalizeTrashRecord(raw) {
   return record
 }
 
+/** A removal observed from the manager is only a candidate until a later inventory read confirms it. */
+export function normalizePendingRemoval(raw) {
+  if (!raw || typeof raw !== 'object' || raw.status !== 'available') return null
+  const record = normalizeTrashRecord(raw)
+  const operationId = text(raw.operationId, 160)
+  const dueAt = stamp(raw.dueAt)
+  if (!record || record.captureOrigin !== 'observed' || !operationId || dueAt === null || record.deletedAt === null) return null
+  return { ...record, status: 'available', operationId, dueAt }
+}
+
+function normalizeObserverState(raw) {
+  const observer = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+  return {
+    enabled: observer.enabled === true,
+    lastEventAt: stamp(observer.lastEventAt),
+    lastConfirmedAt: stamp(observer.lastConfirmedAt),
+    lastError: text(observer.lastError, 1000) || null,
+  }
+}
+
 export function normalizeTrashState(raw) {
   const records = []
   for (const item of Array.isArray(raw?.records) ? raw.records.slice(0, MAX_RECORDS) : []) {
     const record = normalizeTrashRecord(item)
     if (record) records.push(record)
   }
-  return { version: 1, records }
+  const pending = []
+  for (const item of Array.isArray(raw?.pending) ? raw.pending.slice(-MAX_PENDING_REMOVALS) : []) {
+    const candidate = normalizePendingRemoval(item)
+    if (candidate) pending.push(candidate)
+  }
+  return { version: TRASH_STATE_VERSION, records, pending, observer: normalizeObserverState(raw?.observer) }
 }
 
 /** Expiry only removes metadata. An in-flight operation is resolved by its engine first. */
@@ -114,7 +147,7 @@ export function pruneTrashRecords(records, now = Date.now()) {
 
 export function pruneTrashState(raw, now = Date.now()) {
   const state = normalizeTrashState(raw)
-  return { version: 1, records: pruneTrashRecords(state.records, now) }
+  return { ...state, records: pruneTrashRecords(state.records, now) }
 }
 
 export function isTrashRecordRestorable(record) {

@@ -138,7 +138,7 @@ test('trash metadata retains localized identity and only exact reconstructable s
   const wire = JSON.stringify(record)
   assert.equal(wire.includes('C:\\\\plugins'), false)
   assert.equal('content' in record || 'archive' in record || 'files' in record, false)
-  assert.equal(migrateState({ ...emptyState(), schemaVersion: 2, trash: undefined }).schemaVersion, 3)
+  assert.equal(migrateState({ ...emptyState(), schemaVersion: 2, trash: undefined }).schemaVersion, 4)
   assert.deepEqual(normalizeTrashState(undefined).records, [])
   assert.equal(normalizeTrashRecord({ id: 'bad', name: 'x', status: 'unknown', createdAt: 1 }), null)
 })

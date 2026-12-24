@@ -3212,9 +3212,9 @@ test('visual guides are read-only scenarios whose targets all exist in the rende
   assert.ok(guideById('custom-groups').steps.every((step) => step.tab === 'manage'))
   assert.ok(guideById('workbench').steps.every((step) => step.tab === 'workbench'))
   assert.equal(guideById('repair').badge, '2.6–2.8')
-  assert.equal(guideById('recycle').badge, '2.8')
+  assert.equal(guideById('recycle').badge, '2.8–2.9')
   assert.deepEqual(guideById('repair').steps.map((step) => step.target), ['repair-panel', 'repair-strategy', 'repair-candidates', 'repair-run', 'repair-outcome'])
-  assert.deepEqual(guideById('recycle').steps.map((step) => step.target), ['recycle-overview', 'recycle-search', 'recycle-records', 'recycle-actions'])
+  assert.deepEqual(guideById('recycle').steps.map((step) => step.target), ['recycle-overview', 'recycle-observer', 'recycle-search', 'recycle-records', 'recycle-actions'])
   assert.ok(guideById('repair').steps.every((step) => step.tab === 'workbench' && step.manageView === undefined))
   assert.ok(guideById('recycle').steps.every((step) => step.tab === 'trash' && step.manageView === undefined))
 })
@@ -4140,7 +4140,7 @@ function trashUiRecord(extra = {}) {
   }
 }
 
-function renderRecyclePanel({ snapshot, query = '', pendingState = null }) {
+function renderRecyclePanel({ snapshot, query = '', pendingState = null, active = true, load = () => Promise.resolve() }) {
   const originalUseState = fakeReact.useState
   const originalUseRef = fakeReact.useRef
   let stateIndex = 0
@@ -4148,8 +4148,8 @@ function renderRecyclePanel({ snapshot, query = '', pendingState = null }) {
   fakeReact.useRef = (initial) => ({ current: initial })
   fakeReact.useState = (initial) => [states[stateIndex++], () => {}]
   try {
-    const bridge = { getState: () => snapshot, subscribe: () => () => {}, load: () => Promise.resolve(), restoreTrash: async () => {}, clearTrash: async () => {} }
-    return RecycleBinPanel({ bridge, active: true })
+    const bridge = { getState: () => snapshot, subscribe: () => () => {}, load, restoreTrash: async () => {}, clearTrash: async () => {} }
+    return RecycleBinPanel({ bridge, active })
   } finally {
     fakeReact.useState = originalUseState
     if (originalUseRef === undefined) delete fakeReact.useRef
@@ -4189,12 +4189,13 @@ test('recycle bin tab renders retention, source actions, expiry warnings and loc
 })
 
 test('new tutorial targets stay available for empty recycle results and repair panels without a completed repair', () => {
-  let tree = renderRecyclePanel({ snapshot: { offline: false, lease: null, repair: null, trash: { records: [] } } })
-  for (const target of ['recycle-overview', 'recycle-search', 'recycle-records', 'recycle-actions']) {
+  let tree = renderRecyclePanel({ snapshot: { offline: false, lease: null, repair: null, trash: { records: [], pending: [], observer: { enabled: true, lastCheckedAt: 1, lastError: null } } } })
+  for (const target of ['recycle-overview', 'recycle-observer', 'recycle-search', 'recycle-records', 'recycle-actions']) {
     const node = findNode(tree, (candidate) => candidate.props?.['data-dshbo-guide'] === target)
     assert.ok(node, `empty recycle bin exposes ${target}`)
   }
   assert.match(collectText(tree).join(' '), /「恢复插件」.*重新下载.*「清除记录」只删除/)
+  assert.match(collectText(tree).join(' '), /自动记录已开启/)
 
   const state = { offline: false, repair: { config: { officialFirst: true, aiEnabled: true }, active: null, jobs: [] } }
   const bridge = {
@@ -4308,4 +4309,73 @@ test('the pending restore confirmation keeps the user choices separate from acti
   assert.match(text, /取消/)
   assert.match(text, /确认恢复/)
   assert.equal(typeof RecycleBinIndicator, 'function')
+})
+
+test('recycle bin renders observer confirmation, error and pending states without presenting them as records', () => {
+  const observed = trashUiRecord({ id: 'trash-observed', captureOrigin: 'observed', display: { primary: '自动记录工具', secondary: 'Observed Tool' } })
+  const pending = trashUiRecord({ id: 'trash-pending', name: 'pending-tool', display: { primary: '等待确认工具', secondary: 'Pending Tool' } })
+  let tree = renderRecyclePanel({ snapshot: { offline: false, lease: null, repair: null, trash: {
+    records: [observed], pending: [pending],
+    observer: { enabled: true, lastConfirmedAt: Date.now(), lastError: null },
+  } } })
+  let text = collectText(tree).join(' ')
+  assert.match(text, /自动记录已开启 · 正在确认 1 项最近删除/)
+  assert.match(text, /自动记录 · DSH 页面或插件市场/)
+  assert.match(text, /自动记录工具/)
+  assert.equal(findNode(tree, (node) => node.props?.['data-trash-origin'] === 'observed') !== null, true)
+  assert.ok(!text.includes('等待确认工具'), 'an unconfirmed removal is not displayed as an available recycle record')
+  assert.ok(!text.includes('回收站是空的'))
+
+  tree = renderRecyclePanel({ snapshot: { trash: { records: [], pending: [pending], observer: {
+    enabled: true, lastConfirmedAt: null, lastError: '插件清单暂时不可用',
+  } } } })
+  text = collectText(tree).join(' ')
+  assert.match(text, /正在确认最近删除的插件/)
+  assert.match(text, /最近一次核对未成功：插件清单暂时不可用。记录保留，等待下次核对/)
+  assert.ok(!text.includes('回收站是空的'))
+
+  text = collectText(renderRecyclePanel({ snapshot: { trash: {
+    records: [], pending: [], observer: { enabled: false, lastConfirmedAt: null, lastError: null },
+  } } })).join(' ')
+  assert.match(text, /自动记录当前未启用/)
+  assert.match(text, /回收站是空的/)
+  assert.ok(RECYCLE_BIN_CSS.includes('.dshrb-observer-dot-pending'))
+  assert.ok(RECYCLE_BIN_CSS.includes('.dshrb-origin-badge'))
+})
+
+test('recycle bin polls while its tab is active and stops the timer when hidden or unmounted', () => {
+  const originalEffect = fakeReact.useEffect
+  const originalInterval = globalThis.setInterval
+  const originalClear = globalThis.clearInterval
+  let effectCleanup = null
+  let scheduled = null
+  let intervalMs = 0
+  let intervalRegistrations = 0
+  let cleared = 0
+  let loads = 0
+  fakeReact.useEffect = (fn) => { effectCleanup = fn() }
+  globalThis.setInterval = (fn, ms) => { scheduled = fn; intervalMs = ms; intervalRegistrations += 1; return 77 }
+  globalThis.clearInterval = (id) => { if (id === 77) cleared += 1 }
+  try {
+    const snapshot = { trash: { records: [], pending: [], observer: { enabled: true } } }
+    renderRecyclePanel({ snapshot, load: () => { loads += 1; return Promise.resolve() } })
+    assert.equal(loads, 1, 'opening the bin immediately reads the Host snapshot')
+    assert.equal(intervalMs, 2500, 'automatic tab polling stays intentionally light')
+    assert.equal(typeof scheduled, 'function')
+    scheduled()
+    assert.equal(loads, 2)
+    assert.equal(typeof effectCleanup, 'function')
+    effectCleanup()
+    assert.equal(cleared, 1)
+
+    fakeReact.useEffect = (fn) => fn()
+    const hidden = renderRecyclePanel({ snapshot, active: false })
+    assert.equal(hidden.props.className, 'dshrb-root')
+    assert.equal(intervalRegistrations, 1, 'the inactive tab did not replace the previous subscription with another timer')
+    assert.equal(intervalMs, 2500, 'the inactive tab did not replace the previous subscription with another timer')
+  } finally {
+    fakeReact.useEffect = originalEffect
+    globalThis.setInterval = originalInterval
+    globalThis.clearInterval = originalClear
+  }
 })

@@ -51,7 +51,7 @@ export function classifyRestoreResult(result) {
   return 'unknown'
 }
 
-export function createRecycleBinEngine({ service, manager, now = Date.now, id = () => randomUUID() }) {
+export function createRecycleBinEngine({ service, manager, observer = null, now = Date.now, id = () => randomUUID() }) {
   const clock = () => Number(now())
   function managerCall(name, ...args) {
     const result = manager?.[name]?.(...args)
@@ -95,6 +95,9 @@ export function createRecycleBinEngine({ service, manager, now = Date.now, id = 
       })
     } catch { return null }
     let raw
+    // This request already owns its durable record. The observer must not count
+    // the same manager event as a second, automatic deletion.
+    observer?.expectManaged?.(name)
     try { raw = await managerCall('removeBundle', name) } catch { raw = null }
     const outcome = raw === null ? 'unknown' : classifyRemovalResult(raw)
     if (outcome === 'deleted') {

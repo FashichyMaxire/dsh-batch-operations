@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { createStoreService, emptyState, normalizeStoredState, StoreError } from './service.js'
 import { createConfiguredModel, createRepairEngine, resolveRepairPaths } from './repair.js'
 import { createRecycleBinEngine } from './recycle-bin.js'
+import { createRemovalObserver } from './removal-observer.js'
 
 const StateSchema = z.object({
   schemaVersion: z.number().int().positive(), revision: z.number().int().nonnegative(),
@@ -34,6 +35,7 @@ export function apply(ctx) {
   let service = null
   let repairEngine = null
   let trashEngine = null
+  let removalObserver = null
   let unavailable = null
   const ready = ctx.storageDomain.open(domainSpec).then(async (domain) => {
     const holder = { value: null }
@@ -43,14 +45,19 @@ export function apply(ctx) {
       write: async (state) => { holder.value = cloneState(state); await domain.global.set(cloneState(state)); holder.value = cloneState(domain.global.get()) },
     })
     await service.boot()
-    trashEngine = createRecycleBinEngine({ service, manager: ctx.get?.('pluginManager') })
+    const manager = ctx.get?.('pluginManager')
+    removalObserver = createRemovalObserver({
+      service, manager, subscribe: (handler) => ctx.on('plugin-manager/operation', handler),
+    })
+    trashEngine = createRecycleBinEngine({ service, manager, observer: removalObserver })
     await trashEngine.recoverInterrupted().catch(() => {})
     const paths = resolveRepairPaths(process.env, ctx.profileContext)
     repairEngine = createRepairEngine({
       service, manager: ctx.get?.('pluginManager'), modelCall: createConfiguredModel(ctx), profileDir: paths.profileDir, backupRoot: paths.backupRoot,
     })
     await repairEngine.recoverInterrupted().catch(() => {})
-    ctx.effect(() => async () => { disposed = true; repairEngine?.dispose?.(); await domain.close?.() })
+    await removalObserver.start()
+    ctx.effect(() => async () => { disposed = true; removalObserver?.dispose?.(); repairEngine?.dispose?.(); await domain.close?.() })
     return service
   }).catch((error) => { unavailable = error })
   ctx.effect(() => ctx.webServer.register({

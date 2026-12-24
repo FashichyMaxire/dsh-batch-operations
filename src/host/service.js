@@ -9,12 +9,13 @@ const MAX_CASES = 200
 export class StoreError extends Error {
   constructor(status, code, message, state) { super(message); this.status = status; this.code = code; this.state = state }
 }
+const SCHEMA_VERSION = 4
 export function emptyState() {
-  return { schemaVersion: 3, revision: 0, config: { ui: {}, policy: { maxBump: 'major', overrides: {} }, smartGroups: [], preferences: {} }, history: [], cases: [], lease: null, bootId: randomUUID(), bootCount: 1, scanCache: null, repair: emptyRepair(), trash: emptyTrashState() }
+  return { schemaVersion: SCHEMA_VERSION, revision: 0, config: { ui: {}, policy: { maxBump: 'major', overrides: {} }, smartGroups: [], preferences: {} }, history: [], cases: [], lease: null, bootId: randomUUID(), bootCount: 1, scanCache: null, repair: emptyRepair(), trash: emptyTrashState() }
 }
 export function migrateState(state) {
   if (!state || typeof state !== 'object') return state
-  return { ...state, schemaVersion: 3, repair: { ...emptyRepair(), ...(state.repair || {}), config: normalizeRepairConfig(state.repair?.config || {}) }, trash: normalizeTrashState(state.trash) }
+  return { ...state, schemaVersion: SCHEMA_VERSION, repair: { ...emptyRepair(), ...(state.repair || {}), config: normalizeRepairConfig(state.repair?.config || {}) }, trash: normalizeTrashState(state.trash) }
 }
 export function normalizeStoredState(state) {
   const current = state && typeof state === 'object' ? state : emptyState()
@@ -22,7 +23,7 @@ export function normalizeStoredState(state) {
   const repair = migrated.repair
   const config = repair.config || normalizeRepairConfig({})
   repair.config = config
-  return { ...migrated, schemaVersion: 3, repair }
+  return { ...migrated, schemaVersion: SCHEMA_VERSION, repair }
 }
 function clone(value) { return JSON.parse(JSON.stringify(value)) }
 function boundedString(value, max = 2000) { return typeof value === 'string' ? value.slice(0, max) : '' }

@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createStoreService, emptyState } from '../src/host/service.js'
-import { classifyOfficialUpdate, createConfiguredModel, createRepairEngine } from '../src/host/repair.js'
+import { classifyOfficialUpdate, createConfiguredModel, createRepairEngine, resolveRepairPaths } from '../src/host/repair.js'
 import { normalizeRepairConfig, satisfiesRuntime, repairEligibility } from '../src/shared/compat-repair.mjs'
 
 const RUNTIME = '0.3.0-rc.3'
@@ -90,6 +90,41 @@ function goodModel() {
   pkg.engines.dsh = '>=0.3.0-rc.1'
   return async () => ({ provider: 'configured', model: 'default', text: JSON.stringify({ summary: 'declare current runtime', edits: [{ path: 'package.json', content: `${JSON.stringify(pkg, null, 2)}\n` }] }) })
 }
+
+test('repair paths prefer the launcher-provided profile context over process environment', () => {
+  const runtime = { dir: path.join(os.tmpdir(), 'dsh-runtime-context', 'profiles', 'desktop'), home: path.join(os.tmpdir(), 'dsh-runtime-context') }
+  const staleEnv = { DSH_PROFILE_DIR: path.join(os.tmpdir(), 'stale-env', 'profiles', 'desktop'), DSH_HOME: path.join(os.tmpdir(), 'stale-env') }
+  assert.deepEqual(resolveRepairPaths(staleEnv, runtime), {
+    profileDir: path.resolve(runtime.dir),
+    backupRoot: path.join(path.resolve(runtime.home), 'plugin-repair-backups', 'dsh-batch-operations'),
+  })
+})
+
+test('repair paths keep the environment fallback and never invent a profile location', () => {
+  const env = { DSH_PROFILE_DIR: path.join(os.tmpdir(), 'dsh-env-only', 'profiles', 'desktop'), DSH_HOME: path.join(os.tmpdir(), 'dsh-env-only') }
+  assert.deepEqual(resolveRepairPaths(env), {
+    profileDir: path.resolve(env.DSH_PROFILE_DIR),
+    backupRoot: path.join(path.resolve(env.DSH_HOME), 'plugin-repair-backups', 'dsh-batch-operations'),
+  })
+  assert.deepEqual(resolveRepairPaths({}), { profileDir: '', backupRoot: '' })
+})
+
+test('missing profile location is a definite local failure before any plugin write or model call', async (t) => {
+  const f = await fixture(t, { model: async () => { throw new Error('must not run') } })
+  const engine = createRepairEngine({
+    service: f.service, manager: f.manager, profileDir: '', backupRoot: '',
+    modelCall: async () => { throw new Error('must not run') },
+  })
+  await engine.start({ names: [NAME], config: { officialFirst: false, aiEnabled: true } })
+  const state = await waitForJob(f.service)
+  const item = state.repair.jobs[0].items[0]
+  assert.equal(item.status, 'failed')
+  assert.match(item.detail, /无法确定当前 DSH profile 或备份目录/)
+  assert.equal(f.state.modelCalls.length, 0)
+  assert.equal(f.state.calls.some((call) => call[0] === 'setBundleEnabled' || call[0] === 'updateBundle'), false)
+  assert.equal(await fs.readFile(path.join(f.root, 'package.json'), 'utf8'), originalPackage)
+  assert.equal(await fs.readFile(path.join(f.root, 'index.js'), 'utf8'), originalCode)
+})
 
 test('configured default model is prepared once with matching config and must finish cleanly', async () => {
   const calls = []

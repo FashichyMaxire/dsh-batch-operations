@@ -45,7 +45,7 @@ export function apply(ctx) {
     await service.boot()
     trashEngine = createRecycleBinEngine({ service, manager: ctx.get?.('pluginManager') })
     await trashEngine.recoverInterrupted().catch(() => {})
-    const paths = resolveRepairPaths(process.env)
+    const paths = resolveRepairPaths(process.env, ctx.profileContext)
     repairEngine = createRepairEngine({
       service, manager: ctx.get?.('pluginManager'), modelCall: createConfiguredModel(ctx), profileDir: paths.profileDir, backupRoot: paths.backupRoot,
     })

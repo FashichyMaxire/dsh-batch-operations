@@ -316,7 +316,10 @@ export function createRepairEngine({ service, manager, modelCall, now = Date.now
           if (officialUnavailable) { useAi = false; await patchItem(jobId, index, { status: 'failed', detail: `官方版本检查失败，未调用模型：${officialUnavailable}`, finishedAt: now() }); continue }
         }
         if (!useAi) { await patchItem(jobId, index, { status: 'failed', detail: '没有可用的官方兼容更新，且 AI 兼容调整已关闭', finishedAt: now() }); continue }
-        if (!profileDir) throw new Error('无法确定 DSH profile 目录')
+        if (!profileDir || !backupRoot) {
+          await patchItem(jobId, index, { status: 'failed', detail: '无法确定当前 DSH profile 或备份目录，未调用模型、未修改插件', finishedAt: now() })
+          continue
+        }
         const root = path.join(profileDir, 'node_modules', ...name.split('/'))
         try {
           const stat = await fs.stat(root); if (!stat.isDirectory()) throw new Error('not-dir')
@@ -630,8 +633,17 @@ export function createRepairEngine({ service, manager, modelCall, now = Date.now
   return { start, cancel, rollback, isBusy, dispose, recoverInterrupted }
 }
 
-export function resolveRepairPaths(env = process.env) {
-  const profileDir = env.DSH_PROFILE_DIR || ''
-  const home = env.DSH_HOME || (profileDir ? path.resolve(profileDir, '..', '..') : '')
-  return { profileDir, backupRoot: home ? path.join(home, 'plugin-repair-backups', 'dsh-batch-operations') : '' }
+export function resolveRepairPaths(env = process.env, profileContext) {
+  // DSH Desktop launches the Host without exporting the CLI's DSH_PROFILE_DIR.
+  // The launcher-provided profile context is authoritative; environment variables
+  // remain a fallback for older launchers and standalone use.
+  const runtimeDir = typeof profileContext?.dir === 'string' ? profileContext.dir.trim() : ''
+  const runtimeHome = typeof profileContext?.home === 'string' ? profileContext.home.trim() : ''
+  const profileDir = runtimeDir || (typeof env?.DSH_PROFILE_DIR === 'string' ? env.DSH_PROFILE_DIR.trim() : '')
+  const home = runtimeHome || (typeof env?.DSH_HOME === 'string' ? env.DSH_HOME.trim() : '') || (profileDir ? path.resolve(profileDir, '..', '..') : '')
+  const resolvedProfile = profileDir ? path.resolve(profileDir) : ''
+  return {
+    profileDir: resolvedProfile,
+    backupRoot: home ? path.join(path.resolve(home), 'plugin-repair-backups', 'dsh-batch-operations') : '',
+  }
 }

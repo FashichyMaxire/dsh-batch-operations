@@ -24,7 +24,7 @@ export function createLegacyPlugin(require) {
     const React = require('react')
     const h = React.createElement
     const SELF = 'dsh-batch-operations'
-    const PLUGIN_VERSION = '2.8.1'
+    const PLUGIN_VERSION = '2.10.0'
 
     const zh = (() => {
       try {
@@ -59,6 +59,24 @@ export function createLegacyPlugin(require) {
           checkModeManual: '保留最近一次页面结果，手动检查插件状态',
           checkModeOnEnterHint: '每次打开「批量更新」都会重新检查；已有检查进行中时不会重复发起。',
           checkModeManualHint: '再次进入时直接显示上次保留的结果；仅在点击检查，或完成更新、停用后刷新。',
+          autoEnableLabel: '更新后自动启用',
+          autoEnableHint: '可选，默认关闭。仅对更新前已停用、仍被宿主报告为不兼容的更新候选生效：更新成功后尝试重新启用。不会启用因其他原因停用的插件，不会自动批准构建脚本或重启 DSH；结果未知时停止派发后续更新。',
+          autoEnableMatched: '已勾选中符合条件的有 {count} 个；这些插件更新成功后才会尝试启用。',
+          autoEnableSuccessCount: '自动启用成功 {count}',
+          autoEnableIssueCount: '自动启用异常 {count}',
+          autoEnableIssueNotice: '有 {count} 个插件已更新，但自动启用失败、被覆盖、取消或结果未知；请核对逐项状态，本插件不会自动重试。',
+          autoEnableStatus: {
+            pending: '待更新后启用',
+            enabling: '正在自动启用…',
+            done: '已自动启用',
+            unchanged: '已启用，无需变更',
+            restart: '自动启用已保存，需重启',
+            failed: '自动启用失败',
+            overridden: '自动启用被覆盖',
+            cancelled: '自动启用已取消',
+            unknown: '自动启用结果未知',
+            skipped: '未自动启用',
+          },
           checkNow: '检查插件状态',
           lastChecked: '上次检查：{time}',
           retainedStale: '这是保留的结果，可能已过期。',
@@ -188,6 +206,24 @@ export function createLegacyPlugin(require) {
           checkModeManual: 'Keep the latest page result and check plugin status manually',
           checkModeOnEnterHint: 'Every visit to Batch update starts a new check; an in-progress check is never duplicated.',
           checkModeManualHint: 'Show the last retained result when you return. Refresh only when you check, or after updates or disabling finish.',
+          autoEnableLabel: 'Enable again after a compatible update',
+          autoEnableHint: 'Optional and off by default. Applies only to update candidates that were disabled before this batch and still have a Host-reported incompatibility: after a successful update, try to enable them again. It does not enable plugins disabled for other reasons, approve build scripts or restart DSH; an unknown result stops later updates from being dispatched.',
+          autoEnableMatched: '{count} checked candidate(s) qualify; enabling is attempted only after those updates succeed.',
+          autoEnableSuccessCount: '{count} enabled automatically',
+          autoEnableIssueCount: '{count} auto-enable issue(s)',
+          autoEnableIssueNotice: 'Updates succeeded for {count} plugin(s), but enabling them again failed, was overridden or cancelled, or has an unknown result. Check each result; nothing is retried automatically.',
+          autoEnableStatus: {
+            pending: 'Will enable after update',
+            enabling: 'Enabling automatically…',
+            done: 'Enabled automatically',
+            unchanged: 'Already enabled; no change needed',
+            restart: 'Auto-enabled; restart needed',
+            failed: 'Auto-enable failed',
+            overridden: 'Auto-enable overridden',
+            cancelled: 'Auto-enable cancelled',
+            unknown: 'Auto-enable result unknown',
+            skipped: 'Not auto-enabled',
+          },
           checkNow: 'Check plugin status',
           lastChecked: 'Last checked: {time}',
           retainedStale: 'This retained result may be out of date.',
@@ -774,6 +810,10 @@ export function createLegacyPlugin(require) {
           // when the Host still reports a package-level diagnosis. Keep this as
           // a safe UI hint only; the Host revalidates every selected target.
           repairEligible: repairEligibility(bundle, rawIssues[0]?.runtimeVersion || 'current').eligible,
+          // Eligible for the opt-in enable-after-update step. This is only a
+          // hint derived from the last authoritative scan; the Host performs
+          // the actual eligibility and compatibility checks again.
+          autoEnableEligible: bundle.enabled !== true && bundle.readOnlyReason == null,
         }
         if (bundle.enabled !== true) groups.disabled.push(item)
         else if (bundle.readOnlyReason != null) groups.protected.push(item)
@@ -875,6 +915,20 @@ export function createLegacyPlugin(require) {
       return { status: 'failed', detail: `更新失败，旧版保留：${errorText(change)}` }
     }
 
+    function classifyAutoEnableResult(result) {
+      const outcome = classifyChangeResult('enable', result)
+      if (outcome.status === 'done') {
+        return { status: 'done', detail: '更新后已自动启用' }
+      }
+      if (outcome.status === 'unchanged') {
+        return { status: 'unchanged', detail: '更新成功，插件已处于启用状态，无需再次启用' }
+      }
+      if (outcome.status === 'unknown') {
+        return { status: 'unknown', detail: `自动启用结果未知：${outcome.detail}` }
+      }
+      return outcome
+    }
+
     function defaultRequestId() {
       try {
         if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID()
@@ -957,6 +1011,32 @@ export function createLegacyPlugin(require) {
         const storage = target || globalThis.localStorage
         if (!storage) return false
         storage.setItem(CHECK_MODE_STORAGE_KEY, mode)
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    const DEFAULT_AUTO_ENABLE_COMPATIBLE = false
+    const AUTO_ENABLE_STORAGE_KEY = `${STORAGE_PREFIX}auto-enable-compatible`
+
+    function readStoredAutoEnableCompatible() {
+      try {
+        const stored = globalThis.localStorage?.getItem(AUTO_ENABLE_STORAGE_KEY)
+        if (stored === 'true') return true
+        if (stored === 'false') return false
+      } catch {
+        /* preferences are optional */
+      }
+      return DEFAULT_AUTO_ENABLE_COMPATIBLE
+    }
+
+    function rememberAutoEnableCompatible(enabled, target = null) {
+      if (typeof enabled !== 'boolean') return false
+      try {
+        const storage = target || globalThis.localStorage
+        if (!storage) return false
+        storage.setItem(AUTO_ENABLE_STORAGE_KEY, String(enabled))
         return true
       } catch {
         return false
@@ -1112,6 +1192,10 @@ export function createLegacyPlugin(require) {
             issues,
             diagnostic: item.diagnostic.slice(0, 4096),
             repairEligible: item.repairEligible === true,
+            // Snapshots written before this option existed did not store the
+            // hint. Treat their disabled diagnoses as eligible, then let the
+            // Host reject protected or stale targets at the actual write.
+            autoEnableEligible: group === 'disabled' && item.autoEnableEligible !== false,
           })
         }
         groups[group] = items
@@ -1787,6 +1871,7 @@ export function createLegacyPlugin(require) {
       mode = DEFAULT_MODE,
       parallelLimit = DEFAULT_PARALLEL_LIMIT,
       checkMode = DEFAULT_CHECK_MODE,
+      autoEnableCompatible = DEFAULT_AUTO_ENABLE_COMPATIBLE,
       initialSnapshot = null,
       onPersist = null,
       externallyBusy = null,
@@ -1805,6 +1890,7 @@ export function createLegacyPlugin(require) {
       let state = {
         mode: initialMode,
         checkMode: initialCheckMode,
+        autoEnableCompatible: autoEnableCompatible === true,
         parallelLimit: normalizedLimit,
         scan: restored
           ? restored.scan
@@ -1902,6 +1988,12 @@ export function createLegacyPlugin(require) {
         // An already-running check is reused by scan(), and switching to manual
         // never cancels it.
         if (nextCheckMode === 'on-enter' && !isChecking()) void scan()
+        return true
+      }
+
+      function setAutoEnableCompatible(enabled) {
+        if (typeof enabled !== 'boolean' || isLocked() || enabled === state.autoEnableCompatible) return false
+        setState({ autoEnableCompatible: enabled })
         return true
       }
 
@@ -2118,9 +2210,18 @@ export function createLegacyPlugin(require) {
 
         const batchMode = state.mode
         const parallelLimit = state.parallelLimit
+        const batchAutoEnableCompatible = state.autoEnableCompatible === true
+        const previouslyDisabledIncompatible = new Set(
+          batchAutoEnableCompatible
+            ? (state.incompatible.disabled || [])
+                .filter((item) => item.autoEnableEligible !== false)
+                .map((item) => item.name)
+            : [],
+        )
         let batch = {
           phase: 'running',
           mode: batchMode,
+          autoEnableCompatible: batchAutoEnableCompatible,
           items: chosen.map((candidate) => ({
             name: candidate.name,
             title: candidate.title,
@@ -2143,6 +2244,11 @@ export function createLegacyPlugin(require) {
             requestId: null,
             startedAt: null,
             finishedAt: null,
+            autoEnableStatus:
+              batchAutoEnableCompatible && previouslyDisabledIncompatible.has(candidate.name)
+                ? 'pending'
+                : null,
+            autoEnableDetail: null,
           })),
           currentIndex: -1,
           startedAt: now(),
@@ -2163,10 +2269,73 @@ export function createLegacyPlugin(require) {
             pendingBuilds: outcome.pendingBuilds ?? [],
             finishedAt: now(),
           })
+          if (batch.items[index]?.autoEnableStatus === 'pending' && !['updated', 'restart'].includes(outcome.status)) {
+            updateItem(index, {
+              autoEnableStatus: 'skipped',
+              autoEnableDetail: '更新未成功，未尝试自动启用',
+            })
+          }
+          return outcome
+        }
+
+        function markUpdateUnknown(index, detail) {
+          const current = batch.items[index]
+          const patch = {
+            status: 'unknown',
+            detail,
+            finishedAt: now(),
+          }
+          if (current?.autoEnableStatus === 'pending') {
+            patch.autoEnableStatus = 'skipped'
+            patch.autoEnableDetail = '更新请求中断，未尝试自动启用'
+          }
+          updateItem(index, patch)
+        }
+
+        async function autoEnableAfterUpdate(index, outcome) {
+          const item = batch.items[index]
+          if (!item || item.autoEnableStatus !== 'pending') return true
+          if (!['updated', 'restart'].includes(outcome.status)) {
+            updateItem(index, {
+              autoEnableStatus: 'skipped',
+              autoEnableDetail: '更新未成功，未尝试自动启用',
+            })
+            return true
+          }
+          updateItem(index, { autoEnableStatus: 'enabling', autoEnableDetail: null })
+          let result
+          try {
+            result = unwrapRemote(await manager.setBundleEnabled(item.name, true))
+          } catch (error) {
+            updateItem(index, {
+              autoEnableStatus: 'unknown',
+              autoEnableDetail: `请求中断，自动启用结果未知：${errorText(error)}`,
+            })
+            return false
+          }
+          const autoOutcome = classifyAutoEnableResult(result)
+          updateItem(index, {
+            autoEnableStatus: autoOutcome.status,
+            autoEnableDetail: autoOutcome.detail,
+          })
+          return autoOutcome.status !== 'unknown'
         }
 
         function finishInterrupted() {
-          batch = { ...batch, phase: 'interrupted', finishedAt: now() }
+          batch = {
+            ...batch,
+            phase: 'interrupted',
+            finishedAt: now(),
+            items: batch.items.map((item) =>
+              item.autoEnableStatus === 'pending'
+                ? {
+                    ...item,
+                    autoEnableStatus: 'skipped',
+                    autoEnableDetail: '批量更新已中断，未尝试自动启用',
+                  }
+                : item,
+            ),
+          }
           setState({ batch, candidates: [], selected: new Set() })
           return batch
         }
@@ -2200,14 +2369,12 @@ export function createLegacyPlugin(require) {
                 }),
               )
             } catch (error) {
-              batch = replaceBatchItem(batch, index, {
-                status: 'unknown',
-                detail: `请求中断，更新结果未知：${errorText(error)}`,
-                finishedAt: now(),
-              })
+              markUpdateUnknown(index, `请求中断，更新结果未知：${errorText(error)}`)
               return finishInterrupted()
             }
-            finishItem(index, result)
+            const outcome = finishItem(index, result)
+            const continueAfterAutoEnable = await autoEnableAfterUpdate(index, outcome)
+            if (!continueAfterAutoEnable) return finishInterrupted()
           }
           return await finishComplete()
         }
@@ -2239,14 +2406,12 @@ export function createLegacyPlugin(require) {
               )
             } catch (error) {
               stopLaunching = true
-              updateItem(index, {
-                status: 'unknown',
-                detail: `请求中断，更新结果未知：${errorText(error)}`,
-                finishedAt: now(),
-              })
+              markUpdateUnknown(index, `请求中断，更新结果未知：${errorText(error)}`)
               continue
             }
-            finishItem(index, result)
+            const outcome = finishItem(index, result)
+            const continueAfterAutoEnable = await autoEnableAfterUpdate(index, outcome)
+            if (!continueAfterAutoEnable) stopLaunching = true
           }
         }
 
@@ -2401,6 +2566,7 @@ export function createLegacyPlugin(require) {
         isInternallyBusy,
         setMode,
         setCheckMode,
+        setAutoEnableCompatible,
         enterPage,
         scan,
         cancelScan: () => { if (isChecking()) scanCancelled = true },
@@ -3164,6 +3330,8 @@ export function createLegacyPlugin(require) {
 .dshbu-mode-option-frozen input{cursor:not-allowed}
 .dshbu-mode-hint{margin-top:6px}
 .dshbu-check-mode{margin-top:10px}
+.dshbu-auto-enable{margin-top:12px}
+.dshbu-auto-enable .dshbu-mode-label{font-size:12.5px;letter-spacing:0}
 .dshbu-check-meta{margin-top:4px;font-variant-numeric:tabular-nums}
 .dshbu-status{padding:11px 12px;border:1px solid var(--dshbu-border);border-radius:10px;background:color-mix(in srgb,var(--dshbu-text) 2%,transparent);display:flex;align-items:center;gap:8px;min-height:42px;margin-bottom:12px;overflow-wrap:anywhere}
 .dshbu-spinner{flex:0 0 auto;width:13px;height:13px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;display:inline-block;animation:dshbu-spin .8s linear infinite}
@@ -3222,6 +3390,10 @@ export function createLegacyPlugin(require) {
 .dshbu-report-summary{display:flex;flex-wrap:wrap;gap:6px 12px;margin:0 0 10px;color:var(--dshbu-muted);font-size:12px}
 .dshbu-report-summary b{color:var(--dshbu-text);font-weight:650}
 .dshbu-report-item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 10px;align-items:center;padding:9px 11px;border:1px solid var(--dshbu-border);border-radius:9px;background:var(--dsw-alias-bg-base,transparent)}
+.dshbu-report-badges{display:flex;flex-direction:column;align-items:flex-end;gap:5px;min-width:0}
+.dshbu-auto-enable-result{display:flex;flex-direction:column;align-items:flex-end;gap:3px;max-width:280px}
+.dshbu-auto-enable-badge{font-size:10.5px}
+.dshbu-auto-enable-detail{color:var(--dshbu-muted);font-size:11px;line-height:1.4;text-align:right;overflow-wrap:anywhere}
 .dshbu-report-main{min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px}
 .dshbu-detail{grid-column:1 / -1;margin:2px 0 0;padding-top:4px;border-top:1px dashed var(--dshbu-border);color:var(--dshbu-muted);font-size:12px;overflow-wrap:anywhere;white-space:pre-wrap}
 .dshbu-badge{display:inline-flex;align-items:center;justify-content:center;padding:2px 8px;border-radius:999px;font-size:11px;line-height:1.5;font-weight:600;white-space:nowrap;background:rgba(128,128,128,.12);color:var(--dshbu-muted)}
@@ -3392,6 +3564,19 @@ export function createLegacyPlugin(require) {
       'manual',
     ])
 
+    const AUTO_ENABLE_STATUS_TONE = {
+      pending: 'muted',
+      enabling: 'info',
+      done: 'ok',
+      unchanged: 'ok',
+      restart: 'warn',
+      failed: 'err',
+      overridden: 'err',
+      cancelled: 'err',
+      unknown: 'err',
+      skipped: 'muted',
+    }
+
     const DISABLE_STATUS_TONE = {
       pending: 'muted',
       disabling: 'info',
@@ -3461,6 +3646,17 @@ export function createLegacyPlugin(require) {
         'span',
         { className: `dshbu-badge dshbu-badge-${STATUS_TONE[status] || 'muted'}` },
         labels[status] || status,
+      )
+    }
+
+    function AutoEnableBadge({ status }) {
+      return h(
+        'span',
+        {
+          className: `dshbu-badge dshbu-auto-enable-badge dshbu-badge-${AUTO_ENABLE_STATUS_TONE[status] || 'muted'}`,
+          'data-dshbu-auto-enable-status': status,
+        },
+        COPY.autoEnableStatus[status] || status,
       )
     }
 
@@ -3814,6 +4010,13 @@ export function createLegacyPlugin(require) {
       const mode = state.mode
       const checkMode = state.checkMode
       const manualCheck = checkMode === 'manual'
+      const autoEnableCompatible = state.autoEnableCompatible === true
+      const autoEnableMatched =
+        autoEnableCompatible && scan.phase === 'done'
+          ? ((state.incompatible && state.incompatible.disabled) || []).filter(
+              (item) => item.autoEnableEligible !== false && state.selected.has(item.name),
+            ).length
+          : 0
       const modeHint =
         mode === 'sequential'
           ? COPY.modeSequentialHint
@@ -3831,6 +4034,12 @@ export function createLegacyPlugin(require) {
 
         function changeCheckMode(nextCheckMode) {
           if (engine.setCheckMode(nextCheckMode)) rememberCheckMode(nextCheckMode, activePluginStorage)
+        }
+
+        function changeAutoEnableCompatible(enabled) {
+          if (engine.setAutoEnableCompatible(enabled)) {
+            rememberAutoEnableCompatible(enabled, activePluginStorage)
+          }
         }
 
         // Enter is keyed to the tab becoming active, not to transient busy state.
@@ -4039,9 +4248,17 @@ export function createLegacyPlugin(require) {
         const batch = state.batch
         const batchRunning = batch.phase === 'running'
         const updatedCount = batch.items.filter((item) => item.status === 'updated').length
-        const restartCount = batch.items.filter((item) => item.status === 'restart').length
+        const restartCount = batch.items.filter(
+          (item) => item.status === 'restart' || item.autoEnableStatus === 'restart',
+        ).length
         const failedCount = batch.items.filter((item) => FAILED_STATUSES.has(item.status)).length
         const unknownCount = batch.items.filter((item) => item.status === 'unknown').length
+        const autoEnableSuccessCount = batch.items.filter(
+          (item) => item.autoEnableStatus === 'done' || item.autoEnableStatus === 'unchanged',
+        ).length
+        const autoEnableIssueCount = batch.items.filter((item) =>
+          ['failed', 'overridden', 'cancelled', 'unknown'].includes(item.autoEnableStatus),
+        ).length
         const pendingCount = batch.items.filter((item) => item.status === 'pending').length
         const activeCount = batch.items.filter((item) => item.status === 'updating').length
         const endedCount = batch.items.length - pendingCount - activeCount
@@ -4087,10 +4304,23 @@ export function createLegacyPlugin(require) {
                 h('span', null, format(COPY.failedCount, { count: failedCount })),
                 h('span', null, format(COPY.unknownCount, { count: unknownCount })),
                 h('span', null, format(COPY.pendingCount, { count: pendingCount })),
+                autoEnableSuccessCount > 0
+                  ? h('span', null, format(COPY.autoEnableSuccessCount, { count: autoEnableSuccessCount }))
+                  : null,
+                autoEnableIssueCount > 0
+                  ? h('span', null, format(COPY.autoEnableIssueCount, { count: autoEnableIssueCount }))
+                  : null,
               )
             : null,
           restartCount > 0
             ? h('div', { className: 'dshbu-notice dshbu-notice-warn' }, format(COPY.restartNotice, { count: restartCount }))
+            : null,
+          !batchRunning && autoEnableIssueCount > 0
+            ? h(
+                'div',
+                { className: 'dshbu-notice dshbu-notice-warn', role: 'alert' },
+                format(COPY.autoEnableIssueNotice, { count: autoEnableIssueCount }),
+              )
             : null,
           batch.phase === 'interrupted'
             ? h(
@@ -4118,7 +4348,21 @@ export function createLegacyPlugin(require) {
                     label: MANAGE_COPY.custom.candidateGroups,
                   }),
                 ),
-                h(Badge, { status: item.status, short: true }),
+                h(
+                  'div',
+                  { className: 'dshbu-report-badges' },
+                  h(Badge, { status: item.status, short: true }),
+                  item.autoEnableStatus
+                    ? h(
+                        'div',
+                        { className: 'dshbu-auto-enable-result' },
+                        h(AutoEnableBadge, { status: item.autoEnableStatus }),
+                        item.autoEnableStatus !== 'pending' && item.autoEnableDetail
+                          ? h('span', { className: 'dshbu-auto-enable-detail' }, item.autoEnableDetail)
+                          : null,
+                      )
+                    : null,
+                ),
                 item.detail ? h('div', { className: 'dshbu-detail' }, item.detail) : null,
               ),
             ),
@@ -4331,6 +4575,33 @@ export function createLegacyPlugin(require) {
           ),
         ),
         h('p', { className: 'dshbu-hint dshbu-mode-hint' }, checkModeHint),
+        h(
+          'div',
+          { className: 'dshbu-mode dshbu-auto-enable', 'data-dshbo-guide': 'update-auto-enable' },
+          h(
+            'label',
+            {
+              className: `dshbu-mode-option${running || disabling ? ' dshbu-mode-option-frozen' : ''}`,
+            },
+            h('input', {
+              type: 'checkbox',
+              name: 'dshbu-auto-enable',
+              checked: autoEnableCompatible,
+              disabled: running || disabling,
+              'aria-label': COPY.autoEnableLabel,
+              onChange: (event) => changeAutoEnableCompatible(event.target.checked),
+            }),
+            h('span', { className: 'dshbu-mode-label' }, COPY.autoEnableLabel),
+          ),
+        ),
+        h(
+          'p',
+          { className: 'dshbu-hint dshbu-mode-hint' },
+          COPY.autoEnableHint,
+          autoEnableMatched > 0
+            ? ` ${format(COPY.autoEnableMatched, { count: autoEnableMatched })}`
+            : '',
+        ),
         checkedAtText
           ? h(
               'p',
@@ -5789,6 +6060,10 @@ export function createLegacyPlugin(require) {
           manager: ctx.remote.pluginManager,
           mode: hooks.mode || readStoredMode(),
           checkMode: hooks.checkMode || readStoredCheckMode(),
+          autoEnableCompatible:
+            typeof hooks.autoEnableCompatible === 'boolean'
+              ? hooks.autoEnableCompatible
+              : readStoredAutoEnableCompatible(),
           initialSnapshot: hooks.initialSnapshot || readStoredSnapshot(),
           onPersist: hooks.persistSnapshot || writeStoredSnapshot,
           groupStore,
@@ -5865,10 +6140,12 @@ export function createLegacyPlugin(require) {
         DeleteDialog,
         updateCandidate,
         classifyUpdateResult,
+        classifyAutoEnableResult,
         incompatibilityGroups,
         classifyDisableResult,
         BatchUpdateView,
         DisableReport,
+        AutoEnableBadge,
         errorText,
         unwrapRemote,
         readStoredMode,
@@ -5877,6 +6154,10 @@ export function createLegacyPlugin(require) {
         readStoredCheckMode,
         rememberCheckMode,
         CHECK_MODE_STORAGE_KEY,
+        readStoredAutoEnableCompatible,
+        rememberAutoEnableCompatible,
+        AUTO_ENABLE_STORAGE_KEY,
+        DEFAULT_AUTO_ENABLE_COMPATIBLE,
         SNAPSHOT_STORAGE_KEY,
         normalizeSnapshot,
         readStoredSnapshot,

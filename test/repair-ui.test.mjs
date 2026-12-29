@@ -23,7 +23,10 @@ const plugin = definition.factory((name) => {
   if (name === 'react') return fakeReact
   throw new Error(`unexpected client dependency: ${name}`)
 })
-const { RepairPanel, createRepairUiStore, repairStrategyOf, repairCandidatesOf } = plugin.__testing
+const {
+  RepairPanel, createRepairUiStore, repairStrategyOf, repairCandidatesOf, createFoldStore,
+  WORKBENCH_FOLDS_STORAGE_KEY, DEFAULT_COLLAPSED_WORKBENCH_FOLDS,
+} = plugin.__testing
 
 const flush = () => new Promise((resolve) => setImmediate(resolve))
 function textOf(node, out = []) {
@@ -164,4 +167,88 @@ test('rollback is explicit per repaired plugin, excludes already rolled back job
     await flush()
     assert.deepEqual(calls.rollback, [{ jobId: 'repair-1', name: 'repaired-plugin' }])
   } finally { window.confirm = originalConfirm }
+})
+
+test('AI compatibility section is collapsed by real details/summary and remembers its state separately', () => {
+  const data = new Map()
+  const storage = {
+    getItem(key) { return data.get(key) ?? null },
+    setItem(key, value) { data.set(key, String(value)) },
+  }
+  const foldStore = createFoldStore({
+    storage,
+    storageKey: WORKBENCH_FOLDS_STORAGE_KEY,
+    defaultCollapsed: DEFAULT_COLLAPSED_WORKBENCH_FOLDS,
+  })
+  const { render, state } = setup()
+  state.repair.jobs = [{ id: 'repair-1', items: [{ name: 'repaired-plugin', status: 'ai-repaired' }] }]
+  let page = render({ foldStore })
+  const read = (tree) => {
+    const details = allNodes(tree).find((node) => node.type === 'details')
+    const summary = allNodes(tree).find((node) => node.type === 'summary')
+    const section = allNodes(tree).find((node) => node.props?.['data-dshbo-ai-repair'] === 'panel')
+    return { details, summary, section }
+  }
+  let view = read(page)
+  assert.equal(view.details.props.open, true)
+  assert.equal(view.section.props['data-dshbo-fold'], 'repair')
+  assert.equal(view.section.props['data-dshbo-fold-open'], 'true')
+  assert.equal(view.summary.props.title, '收起 AI 兼容调整')
+  assert.match(textOf(view.summary).join(' '), /AI 兼容调整/)
+
+  view.details.props.onToggle({ currentTarget: { open: false } })
+  assert.equal(foldStore.isCollapsed('repair'), true)
+  assert.deepEqual(
+    JSON.parse(data.get('dsh-batch-operations:workbench-folds:v1')),
+    [...DEFAULT_COLLAPSED_WORKBENCH_FOLDS, 'repair'],
+  )
+  page = render({ foldStore })
+  view = read(page)
+  assert.equal(view.details.props.open, false)
+  assert.equal(view.section.props['data-dshbo-fold-open'], 'false')
+  assert.equal(view.summary.props.title, '展开 AI 兼容调整')
+  assert.match(textOf(page).join(' '), /回退到修复前版本/, 'hidden content remains in the collapsed section')
+
+  const reopened = createFoldStore({
+    storage,
+    storageKey: WORKBENCH_FOLDS_STORAGE_KEY,
+    defaultCollapsed: DEFAULT_COLLAPSED_WORKBENCH_FOLDS,
+  })
+  page = render({ foldStore: reopened })
+  assert.equal(read(page).details.props.open, false, 'the preference survives a new store instance for the same browser profile')
+  read(page).details.props.onToggle({ currentTarget: { open: true } })
+  assert.equal(reopened.isCollapsed('repair'), false)
+  page = render({ foldStore: reopened })
+  assert.equal(read(page).details.props.open, true)
+})
+
+test('a guide highlights the AI section by forcing it open without changing the saved fold preference', () => {
+  const data = new Map()
+  const foldStore = createFoldStore({
+    storage: {
+      getItem(key) { return data.get(key) ?? null },
+      setItem(key, value) { data.set(key, String(value)) },
+    },
+    storageKey: WORKBENCH_FOLDS_STORAGE_KEY,
+    defaultCollapsed: DEFAULT_COLLAPSED_WORKBENCH_FOLDS,
+  })
+  foldStore.setCollapsed('repair', true)
+  const { render } = setup()
+  let page = render({ foldStore, forceOpen: true })
+  const view = () => ({
+    details: allNodes(page).find((node) => node.type === 'details'),
+    summary: allNodes(page).find((node) => node.type === 'summary'),
+  })
+  assert.equal(view().details.props.open, true)
+  assert.equal(foldStore.isCollapsed('repair'), true)
+  let prevented = false
+  view().summary.props.onClick({ preventDefault() { prevented = true } })
+  assert.equal(prevented, true)
+  view().details.props.onToggle({ currentTarget: { open: false } })
+  assert.equal(foldStore.isCollapsed('repair'), true)
+  assert.equal(view().details.props.open, true, 'guide stays open while it is active')
+
+  page = render({ foldStore })
+  assert.equal(view().details.props.open, false, 'leaving the guide restores the saved collapsed state')
+  assert.equal(foldStore.isCollapsed('repair'), true)
 })

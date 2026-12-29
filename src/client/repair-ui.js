@@ -2,6 +2,9 @@ import React from 'react'
 import { normalizeRepairConfig, REPAIR_STATUSES } from '../shared/compat-repair.mjs'
 
 const h = React.createElement
+const EMPTY_FOLD_STATE = { collapsed: new Set() }
+const EMPTY_FOLD_STORE = { subscribe: () => () => {}, getState: () => EMPTY_FOLD_STATE }
+const REPAIR_FOLD_ID = 'repair'
 const TERMINAL_STATUSES = new Set(REPAIR_STATUSES.filter((status) => ![
   'pending', 'checking-official', 'official-updating', 'official-enabling', 'preparing', 'model-running', 'validating', 'applying', 'verifying',
   'rollback-pending', 'rollback-running', 'rollback-verifying',
@@ -58,12 +61,18 @@ function Requirement({ item }) {
   return h('span', { style: { opacity: .7, marginLeft: 8, fontSize: 12 } }, issues.flatMap((issue) => issue.requirements || []).map((r) => `${r.requirement || 'engines.dsh'} ${r.value || ''}`).join('；'))
 }
 
-export function RepairPanel({ bridge, updateEngine, managementEngine, uiStore, onShowWorkbench = null, always = false, showAdvanced = false }) {
+export function RepairPanel({ bridge, updateEngine, managementEngine, uiStore, onShowWorkbench = null, always = false, showAdvanced = false, foldStore = null, forceOpen = false }) {
   const snapshot = React.useSyncExternalStore(bridge.subscribe, bridge.getState, bridge.getState)
   const upd = React.useSyncExternalStore(updateEngine.subscribe, updateEngine.getState, updateEngine.getState)
   const selectedUi = React.useSyncExternalStore(uiStore.subscribe, uiStore.getState, uiStore.getState)
+  const foldSnapshot = React.useSyncExternalStore(
+    foldStore ? foldStore.subscribe : EMPTY_FOLD_STORE.subscribe,
+    foldStore ? foldStore.getState : EMPTY_FOLD_STORE.getState,
+    foldStore ? foldStore.getState : EMPTY_FOLD_STORE.getState,
+  )
   const [requestBusy, setRequestBusy] = React.useState(false)
   const [message, setMessage] = React.useState('')
+  const [localCollapsed, setLocalCollapsed] = React.useState(false)
   const activeList = repairCandidatesOf(upd.incompatible)
   const activeJob = snapshot.repair?.active || null
   const latest = activeJob || (snapshot.repair?.jobs || [])[0] || null
@@ -77,6 +86,13 @@ export function RepairPanel({ bridge, updateEngine, managementEngine, uiStore, o
   const rollbackItems = (snapshot.repair?.jobs || []).flatMap((job) => (job.items || []).filter((item) => item.status === 'ai-repaired' && !item.rollbackStatus).map((item) => ({ job, item }))).slice(0, 30)
   const btn = { padding: '6px 10px', borderRadius: 7, border: '1px solid rgba(0,0,0,.18)', background: 'transparent', cursor: 'pointer', margin: '2px' }
   const primary = { ...btn, background: 'var(--dsw-alias-button-primary-fill, #111)', color: 'var(--dsw-alias-button-primary-ink, #fff)', fontWeight: 600 }
+  const repairOpen = forceOpen || !(foldStore ? foldSnapshot.collapsed.has(REPAIR_FOLD_ID) : localCollapsed)
+  function handleFold(event) {
+    if (forceOpen) return
+    const nextCollapsed = !event.currentTarget.open
+    if (foldStore) foldStore.setCollapsed(REPAIR_FOLD_ID, nextCollapsed)
+    else setLocalCollapsed(nextCollapsed)
+  }
   async function save(patch) {
     setRequestBusy(true); setMessage('')
     try { await bridge.command({ command: 'repair.update', patch }); setMessage('兼容调整选项已保存') }
@@ -147,11 +163,15 @@ export function RepairPanel({ bridge, updateEngine, managementEngine, uiStore, o
     ) : null,
     !latest && rollbackItems.length === 0 ? h('p', { style: { margin: '0', opacity: .78 } }, '完成兼容调整后，任务结果、失败时自动回退的情况，以及 AI 修复成功后的手动回退入口会显示在这里。') : null,
   )
-  return h('section', { 'aria-label': 'AI 兼容调整', 'data-dshbo-ai-repair': 'panel', 'data-dshbo-guide': 'repair-panel', style: { margin: '10px 0', padding: '12px 14px', border: '1px solid rgba(0,0,0,.12)', borderRadius: 10, fontSize: 13 } },
-    h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } },
-      h('h4', { style: { margin: 0, fontSize: 15 } }, 'AI 兼容调整'),
-      h('span', { style: { opacity: .68 } }, '官方兼容更新、AI 本地修复与手动回退；AI 修复不是官方版本。'),
-    ),
+  return h('section', { 'aria-label': 'AI 兼容调整', 'data-dshbo-ai-repair': 'panel', 'data-dshbo-guide': 'repair-panel', 'data-dshbo-fold': REPAIR_FOLD_ID, 'data-dshbo-fold-open': repairOpen ? 'true' : 'false', style: { margin: '10px 0', padding: '12px 14px', border: '1px solid rgba(0,0,0,.12)', borderRadius: 10, fontSize: 13 } },
+    h('details', { open: repairOpen, onToggle: handleFold, style: { margin: 0 } },
+      h('summary', { title: repairOpen ? '收起 AI 兼容调整' : '展开 AI 兼容调整', style: { cursor: forceOpen ? 'default' : 'pointer', listStylePosition: 'inside' }, onClick: (event) => { if (forceOpen) event.preventDefault() } },
+        h('span', { style: { display: 'inline-flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap', verticalAlign: 'baseline' } },
+          h('h4', { style: { margin: 0, fontSize: 15, display: 'inline' } }, 'AI 兼容调整'),
+          h('span', { style: { opacity: .68 } }, '官方兼容更新、AI 本地修复与手动回退；AI 修复不是官方版本。'),
+        ),
+      ),
+      h('div', null,
     h('p', { style: { margin: '6px 0', opacity: .78 } }, '可选择只用官方兼容更新、官方优先再由 AI 兜底，或直接用 AI 调整本地源码。因不兼容而停用的第三方插件也会列出；成功后会重新启用并验证。修改前备份，失败时回退并保持停用；AI 修复成功后，可显式回退到修复前的原版本（回退后保持停用）。'),
     always ? h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', margin: '7px 0' } },
       h('label', null, h('span', { style: { marginRight: 5 } }, '处理方式：'),
@@ -190,6 +210,8 @@ export function RepairPanel({ bridge, updateEngine, managementEngine, uiStore, o
     h('div', { style: { marginTop: 7 } },
       !always && h('button', { style: btn, disabled: running || requestBusy, onClick: () => { uiStore.toggle(activeList[0]?.name || '', false) } }, '清空勾选'),
       onShowWorkbench && !always ? h('button', { style: btn, onClick: onShowWorkbench }, '前往策略与安全工作台') : null,
+    ),
+      ),
     ),
   )
 }

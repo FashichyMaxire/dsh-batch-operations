@@ -112,11 +112,22 @@ function instrumentUpdateEngine(engine, bridge) {
         if (!batch || !Array.isArray(batch.items)) return
         for (let index = 0; index < batch.items.length; index += 1) {
           const item = batch.items[index]
-          const key = `${item.status}|${item.detail || ''}`
+          const key = `${item.status}|${item.detail || ''}|${item.autoEnableStatus || ''}|${item.autoEnableDetail || ''}`
           if (previous[index] === key) continue
           previous[index] = key
-          const map = { updating: 'running', done: 'done', failed: 'failed', unknown: 'unknown', restart: 'needs-restart', cancelled: 'skipped', skipped: 'skipped', unprocessed: 'unknown' }
-          if (map[item.status]) void bridge.item(operationId, index, { status: map[item.status], error: item.detail || '' }).catch(() => {})
+          const map = { updating: 'running', updated: 'done', done: 'done', failed: 'failed', unknown: 'unknown', restart: 'needs-restart', cancelled: 'skipped', skipped: 'skipped', unprocessed: 'unknown' }
+          let status = map[item.status]
+          if (!status) continue
+          const autoStatus = item.autoEnableStatus
+          const autoPending = item.status === 'updated' && ['pending', 'enabling'].includes(autoStatus)
+          const autoIssue = ['failed', 'overridden', 'cancelled'].includes(autoStatus)
+          const autoUnknown = autoStatus === 'unknown'
+          if (autoPending) status = 'running'
+          else if (autoUnknown) status = 'unknown'
+          else if (autoIssue) status = 'failed'
+          else if (autoStatus === 'restart' && status === 'done') status = 'needs-restart'
+          const parts = [item.detail, item.autoEnableDetail].filter(Boolean)
+          void bridge.item(operationId, index, { status, error: parts.join('；') }).catch(() => {})
         }
       }
       unsubscribe = engine.subscribe(sync)
@@ -128,9 +139,24 @@ function instrumentUpdateEngine(engine, bridge) {
     if (typeof stopHeartbeat === 'function') stopHeartbeat()
     if (operationId) {
       try {
-        const failed = result?.items?.some((item) => ['failed', 'unknown'].includes(item.status)) || result?.phase === 'interrupted'
-        const needsRestart = result?.items?.some((item) => item.status === 'restart') || false
-        await bridge.finish(operationId, { status: result?.phase === 'complete' ? (failed ? 'partial' : 'completed') : 'unknown', needsRestart, error: result?.phase === 'interrupted' ? '批量更新被中断，后续项目未处理' : '' })
+        const items = result?.items || []
+        const autoUnknown = items.some((item) => item.autoEnableStatus === 'unknown')
+        const autoFailed = items.some((item) => ['failed', 'overridden', 'cancelled'].includes(item.autoEnableStatus))
+        const failed = items.some((item) => ['failed', 'unknown'].includes(item.status))
+          || autoFailed || autoUnknown
+        const needsRestart = items.some((item) => item.status === 'restart' || item.autoEnableStatus === 'restart')
+        const error = result?.phase === 'interrupted'
+          ? '批量更新被中断，后续项目未处理'
+          : autoUnknown
+            ? '部分插件更新成功，但自动启用结果未知，未自动重试。'
+            : autoFailed
+              ? '部分插件更新成功，但自动启用未成功。'
+              : ''
+        await bridge.finish(operationId, {
+          status: result?.phase === 'complete' ? (autoUnknown ? 'unknown' : failed ? 'partial' : 'completed') : 'unknown',
+          needsRestart,
+          error,
+        })
       } catch {}
     }
     return result
@@ -453,7 +479,7 @@ function Hub({ bridge, updateEngine, managementEngine, policyDecisions, onShowTa
     h('h3', { style: { margin: '0 0 4px', fontSize: 18 } }, '策略与安全工作台'),
     h('p', { style: { opacity: .72, margin: '0 0 8px' } }, `Host 持久化修订 ${snapshot.revision}${snapshot.offline ? ' · 离线（仅旧版本地功能可用）' : ''} · 启动 #${snapshot.bootCount || 1}`),
     message ? h('div', { role: 'status', style: { padding: '7px 10px', background: 'rgba(36,123,191,.1)', borderRadius: 7, marginBottom: 8 } }, message) : null,
-    repairUi ? h(RepairPanel, { bridge, updateEngine, managementEngine, uiStore: repairUi, always: true, showAdvanced: true }) : null,
+    repairUi ? h(RepairPanel, { bridge, updateEngine, managementEngine, uiStore: repairUi, always: true, showAdvanced: true, foldStore, forceOpen: guideSection === 'repair' }) : null,
     h('details', foldProps('policy', true), h('summary', { style: { cursor: 'pointer', fontWeight: 600 }, 'data-dshbo-guide': 'workbench-policy' }, '更新策略'),
       h('div', { style: { padding: '8px 0' } }, '自动选择的最高跨度为：', ['major', 'minor', 'patch'].map((mode) => h('button', { key: mode, style: { ...button, fontWeight: policy.maxBump === mode ? 700 : 400 }, disabled: busy, onClick: () => savePolicy({ ...policy, maxBump: mode }) }, mode === 'major' ? '重大/全部' : mode === 'minor' ? '次版本及补丁' : '仅补丁'))),
       h('p', { style: { opacity: .7, margin: '4px 0' } }, '默认 major。major 不跳过破坏性大版本；minor 仅在同主版本内；patch 仅补丁。预发布与不兼容版本始终跳过，策略限制的候选不会自动安装。'),
@@ -614,7 +640,7 @@ export function apply(ctx) {
     removeBundle: (name, version) => bridge.deleteBundle(name, version),
     recycleBin: function TrashTab({ active }) { return runtime.managementEngine ? h(RecycleBinPanel, { bridge, managementEngine: runtime.managementEngine, active }) : null },
     recycleBinIndicator: function TrashIndicator() { return h(RecycleBinIndicator, { bridge }) },
-    compatRepair: function UpdateRepair({ onShowWorkbench }) { return typeof React.useSyncExternalStore === 'function' && runtime.updateEngine ? h(RepairPanel, { bridge, updateEngine: runtime.updateEngine, managementEngine: runtime.managementEngine, uiStore: runtime.repairUi, onShowWorkbench }) : null },
+    compatRepair: function UpdateRepair({ onShowWorkbench }) { return typeof React.useSyncExternalStore === 'function' && runtime.updateEngine ? h(RepairPanel, { bridge, updateEngine: runtime.updateEngine, managementEngine: runtime.managementEngine, uiStore: runtime.repairUi, onShowWorkbench, foldStore: workbenchFoldStore }) : null },
     extension: function BatchOperationsV2({ onShowTab, guideSection = null }) { return typeof React.useSyncExternalStore === 'function' && runtime.updateEngine ? h(Hub, { bridge, updateEngine: runtime.updateEngine, managementEngine: runtime.managementEngine, policyDecisions, onShowTab, foldStore: workbenchFoldStore, guideSection, repairUi: runtime.repairUi }) : null },
   })
 }

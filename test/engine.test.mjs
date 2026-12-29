@@ -45,6 +45,7 @@ const {
   createBatchEngine,
   updateCandidate,
   classifyUpdateResult,
+  classifyAutoEnableResult,
   unwrapRemote,
   readStoredMode,
   rememberMode,
@@ -52,6 +53,10 @@ const {
   readStoredCheckMode,
   rememberCheckMode,
   CHECK_MODE_STORAGE_KEY,
+  readStoredAutoEnableCompatible,
+  rememberAutoEnableCompatible,
+  AUTO_ENABLE_STORAGE_KEY,
+  DEFAULT_AUTO_ENABLE_COMPATIBLE,
   SNAPSHOT_STORAGE_KEY,
   normalizeSnapshot,
   readStoredSnapshot,
@@ -3211,8 +3216,12 @@ test('visual guides are read-only scenarios whose targets all exist in the rende
   assert.deepEqual(guideById('custom-groups').steps.map((step) => step.manageView), ['groups', 'groups', 'groups', 'groups'])
   assert.ok(guideById('custom-groups').steps.every((step) => step.tab === 'manage'))
   assert.ok(guideById('workbench').steps.every((step) => step.tab === 'workbench'))
-  assert.equal(guideById('repair').badge, '2.6–2.8')
+  assert.equal(guideById('repair').badge, '2.6–2.10')
   assert.equal(guideById('recycle').badge, '2.8–2.9')
+  assert.deepEqual(guideById('update').steps.map((step) => step.target), ['update-pane', 'update-check-mode', 'update-check', 'update-mode', 'update-auto-enable', 'update-toolbar'])
+  assert.match(guideById('update').steps.find((step) => step.target === 'update-auto-enable').body, /默认关闭[\s\S]*重新启用/)
+  assert.match(guideById('repair').steps[0].body, /点击标题行可折叠或展开[\s\S]*共用 Host 保存的偏好/)
+  assert.match(guideById('repair').steps[0].note, /临时展开[\s\S]*恢复为原来的折叠状态/)
   assert.deepEqual(guideById('repair').steps.map((step) => step.target), ['repair-panel', 'repair-strategy', 'repair-candidates', 'repair-run', 'repair-outcome'])
   assert.deepEqual(guideById('recycle').steps.map((step) => step.target), ['recycle-overview', 'recycle-observer', 'recycle-search', 'recycle-records', 'recycle-actions'])
   assert.ok(guideById('repair').steps.every((step) => step.tab === 'workbench' && step.manageView === undefined))
@@ -4378,4 +4387,309 @@ test('recycle bin polls while its tab is active and stops the timer when hidden 
     globalThis.setInterval = originalInterval
     globalThis.clearInterval = originalClear
   }
+})
+
+function stoppedIncompatibleUpdate(name, version = '1.0.0') {
+  return {
+    ...incompatibleBundle(name, { version, enabled: false }),
+    update: 'registry',
+    availability: 'profile',
+    installed: true,
+  }
+}
+
+function compatibleUpdateVersions(names) {
+  return Object.fromEntries(names.map((name) => [
+    name,
+    listed([stable('2.0.0')], { installed: '1.0.0' }),
+  ]))
+}
+
+test('auto-enable after a compatible update is opt-in and preserves update-before-enable order', async () => {
+  const pluginName = 'previously-incompatible-update'
+  const order = []
+  const h = harness({
+    bundles: [stoppedIncompatibleUpdate(pluginName)],
+    versions: compatibleUpdateVersions([pluginName]),
+    updateBundle: async (name) => {
+      order.push(`update:${name}`)
+      return success()
+    },
+    setBundleEnabled: async (name, enabled) => {
+      order.push(`enable:${name}:${enabled}`)
+      return { application: 'applied', changed: true, enabled }
+    },
+  })
+  const engine = sequentialEngine({ manager: h.manager })
+  await engine.scan()
+  let state = engine.getState()
+  assert.equal(state.autoEnableCompatible, false)
+  assert.equal(state.incompatible.disabled[0].name, pluginName)
+  assert.equal(state.incompatible.disabled[0].autoEnableEligible, true)
+
+  await engine.startBatch()
+  state = engine.getState()
+  assert.equal(state.batch.phase, 'complete')
+  assert.equal(state.batch.items[0].status, 'updated')
+  assert.equal(state.batch.items[0].autoEnableStatus, null)
+  assert.deepEqual(order, [`update:${pluginName}`])
+  assert.equal(h.calls.setBundleEnabled.length, 0)
+
+  assert.equal(engine.setAutoEnableCompatible('true'), false)
+  assert.equal(engine.setAutoEnableCompatible(true), true)
+  assert.equal(engine.setAutoEnableCompatible(true), false)
+  order.length = 0
+  await engine.startBatch()
+  state = engine.getState()
+  assert.equal(state.batch.phase, 'complete')
+  assert.equal(state.batch.autoEnableCompatible, true)
+  assert.equal(state.batch.items[0].status, 'updated')
+  assert.equal(state.batch.items[0].autoEnableStatus, 'done')
+  assert.deepEqual(order, [`update:${pluginName}`, `enable:${pluginName}:true`])
+  assert.deepEqual(h.calls.setBundleEnabled, [{ name: pluginName, enabled: true }])
+})
+
+test('auto-enable applies only to candidates that were disabled and incompatible before the batch', async () => {
+  const bundles = [
+    stoppedIncompatibleUpdate('disabled-incompatible'),
+    {
+      ...incompatibleBundle('already-enabled', { enabled: true }),
+      update: 'registry',
+      availability: 'profile',
+    },
+    { ...registryBundle('ordinary-disabled'), enabled: false, availability: 'profile' },
+    {
+      ...incompatibleBundle('disabled-protected', { enabled: false, readOnlyReason: 'management-required' }),
+      update: 'registry',
+      availability: 'installation',
+    },
+  ]
+  const h = harness({
+    bundles,
+    versions: compatibleUpdateVersions(bundles.map((bundle) => bundle.name)),
+    updateBundle: async () => success(),
+    setBundleEnabled: async (name, enabled) => ({ application: 'applied', changed: true, enabled }),
+  })
+  const engine = sequentialEngine({ manager: h.manager, autoEnableCompatible: true })
+  await engine.scan()
+  const state = engine.getState()
+  assert.deepEqual(state.candidates.map((candidate) => candidate.name), bundles.map((bundle) => bundle.name))
+  const disabled = Object.fromEntries(state.incompatible.disabled.map((item) => [item.name, item.autoEnableEligible]))
+  assert.equal(disabled['disabled-incompatible'], true)
+  assert.equal(disabled['ordinary-disabled'], undefined, 'ordinary disabled bundles without an incompatibility diagnosis are not candidates')
+  assert.equal(disabled['disabled-protected'], false)
+
+  await engine.startBatch()
+  const result = engine.getState().batch
+  assert.equal(result.phase, 'complete')
+  assert.equal(result.autoEnableCompatible, true)
+  assert.equal(result.items.length, 4)
+  assert.deepEqual(h.calls.updateBundle.map((call) => call.name), bundles.map((bundle) => bundle.name))
+  assert.deepEqual(h.calls.setBundleEnabled, [{ name: 'disabled-incompatible', enabled: true }])
+  const byName = Object.fromEntries(result.items.map((item) => [item.name, item]))
+  assert.equal(byName['disabled-incompatible'].autoEnableStatus, 'done')
+  assert.equal(byName['already-enabled'].autoEnableStatus, null)
+  assert.equal(byName['ordinary-disabled'].autoEnableStatus, null)
+  assert.equal(byName['disabled-protected'].autoEnableStatus, null)
+})
+
+test('a known auto-enable failure is reported per item without stopping subsequent updates', async () => {
+  const names = ['first-auto-enable', 'second-auto-enable']
+  const order = []
+  let enableCalls = 0
+  const h = harness({
+    bundles: names.map((name) => stoppedIncompatibleUpdate(name)),
+    versions: compatibleUpdateVersions(names),
+    updateBundle: async (name) => {
+      order.push(`update:${name}`)
+      return success()
+    },
+    setBundleEnabled: async (name, enabled) => {
+      order.push(`enable:${name}:${enabled}`)
+      enableCalls += 1
+      if (enableCalls === 1) {
+        return {
+          application: 'failed',
+          changed: false,
+          enabled: false,
+          error: { code: 'unexpected-package', diagnostic: 'Host refused to enable' },
+        }
+      }
+      return { application: 'applied', changed: true, enabled }
+    },
+  })
+  const engine = sequentialEngine({ manager: h.manager, autoEnableCompatible: true })
+  await engine.scan()
+  await engine.startBatch()
+  const state = engine.getState()
+  const first = state.batch.items[0].name
+  const second = state.batch.items[1].name
+  assert.deepEqual(order, [`update:${first}`, `enable:${first}:true`, `update:${second}`, `enable:${second}:true`])
+  assert.equal(state.batch.phase, 'complete')
+  assert.equal(state.batch.items[0].status, 'updated')
+  assert.equal(state.batch.items[0].autoEnableStatus, 'failed')
+  assert.match(state.batch.items[0].autoEnableDetail, /unexpected-package/)
+  assert.equal(state.batch.items[1].status, 'updated')
+  assert.equal(state.batch.items[1].autoEnableStatus, 'done')
+})
+
+test('unknown auto-enable outcomes stop later sequential updates without retrying or rechecking', async () => {
+  for (const mode of ['throw', 'envelope', 'malformed']) {
+    const names = ['first-auto-enable', 'second-auto-enable']
+    const h = harness({
+      bundles: names.map((name) => stoppedIncompatibleUpdate(name)),
+      versions: compatibleUpdateVersions(names),
+      updateBundle: async () => success(),
+      setBundleEnabled: async () => {
+        if (mode === 'throw') throw new Error('connection lost')
+        if (mode === 'envelope') return remoteFail('connection lost')
+        return {}
+      },
+    })
+    const engine = sequentialEngine({ manager: h.manager, autoEnableCompatible: true })
+    await engine.scan()
+    await engine.startBatch()
+    const state = engine.getState()
+    assert.equal(h.calls.updateBundle.length, 1, `${mode}: later update was not dispatched`)
+    assert.equal(h.calls.setBundleEnabled.length, 1, `${mode}: auto-enable was not retried`)
+    assert.equal(h.calls.listVersions.length, 2, `${mode}: initial scan only; interrupted batch did not recheck`)
+    assert.equal(state.batch.phase, 'interrupted')
+    assert.equal(state.batch.items[0].status, 'updated')
+    assert.equal(state.batch.items[0].autoEnableStatus, 'unknown')
+    assert.match(state.batch.items[0].autoEnableDetail, /自动启用结果未知/)
+    assert.equal(state.batch.items[1].status, 'pending')
+    assert.equal(state.batch.items[1].autoEnableStatus, 'skipped')
+    assert.equal(state.candidates.length, 0)
+    assert.equal(state.selected.size, 0)
+  }
+})
+
+test('auto-enable classification preserves no-op and restart-required outcomes', async () => {
+  assert.equal(classifyAutoEnableResult({ application: 'applied', changed: true }).status, 'done')
+  assert.equal(classifyAutoEnableResult({ application: 'applied', changed: false }).status, 'unchanged')
+  assert.equal(classifyAutoEnableResult({ application: 'restart-required' }).status, 'restart')
+  assert.equal(classifyAutoEnableResult({ application: 'overridden' }).status, 'overridden')
+  assert.equal(classifyAutoEnableResult({ application: 'cancelled' }).status, 'cancelled')
+  assert.equal(classifyAutoEnableResult({}).status, 'unknown')
+
+  const names = ['auto-restart', 'auto-unchanged']
+  let index = 0
+  const h = harness({
+    bundles: names.map((name) => stoppedIncompatibleUpdate(name)),
+    versions: compatibleUpdateVersions(names),
+    updateBundle: async () => success(),
+    setBundleEnabled: async () => (++index === 1
+      ? { application: 'restart-required', changed: true, restartReason: 'host reload' }
+      : { application: 'applied', changed: false, enabled: true }),
+  })
+  const engine = sequentialEngine({ manager: h.manager, autoEnableCompatible: true })
+  await engine.scan()
+  await engine.startBatch()
+  const batch = engine.getState().batch
+  assert.deepEqual(batch.items.map((item) => item.autoEnableStatus), ['restart', 'unchanged'])
+  assert.deepEqual(batch.items.map((item) => item.status), ['updated', 'updated'])
+})
+
+test('auto-enable preference defaults off, persists separately and tolerates unavailable storage', () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const data = new Map()
+  try {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem(key) { return data.get(key) ?? null },
+        setItem(key, value) { data.set(key, String(value)) },
+      },
+    })
+    assert.equal(DEFAULT_AUTO_ENABLE_COMPATIBLE, false)
+    assert.equal(AUTO_ENABLE_STORAGE_KEY, 'dsh-batch-operations:auto-enable-compatible')
+    assert.equal(readStoredAutoEnableCompatible(), false)
+    data.set(AUTO_ENABLE_STORAGE_KEY, 'not-a-boolean')
+    assert.equal(readStoredAutoEnableCompatible(), false)
+    assert.equal(rememberAutoEnableCompatible('true'), false)
+    assert.equal(rememberAutoEnableCompatible(false), true)
+    assert.equal(readStoredAutoEnableCompatible(), false)
+    assert.equal(rememberAutoEnableCompatible(true), true)
+    assert.equal(data.get(AUTO_ENABLE_STORAGE_KEY), 'true')
+    assert.equal(readStoredAutoEnableCompatible(), true)
+
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem() { throw new Error('storage unavailable') },
+        setItem() { throw new Error('storage unavailable') },
+      },
+    })
+    assert.equal(readStoredAutoEnableCompatible(), false)
+    assert.equal(rememberAutoEnableCompatible(true), false)
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original)
+    else delete globalThis.localStorage
+  }
+})
+
+test('BatchUpdateView exposes the opt-in auto-enable checkbox, matched count, and per-item auto-enable result', async () => {
+  const pluginName = 'previously-incompatible-update'
+  const h = harness({
+    bundles: [stoppedIncompatibleUpdate(pluginName)],
+    versions: compatibleUpdateVersions([pluginName]),
+    updateBundle: async () => success(),
+    setBundleEnabled: async (name, enabled) => ({ application: 'applied', changed: true, enabled }),
+  })
+  const engine = sequentialEngine({ manager: h.manager })
+  await engine.scan()
+  let tree = renderView(engine)
+  let checkbox = findNode(tree, (node) => node.type === 'input' && node.props.name === 'dshbu-auto-enable')
+  assert.equal(checkbox.props.checked, false)
+  assert.equal(checkbox.props.disabled, false)
+  assert.equal(checkbox.props['aria-label'], '更新后自动启用')
+  assert.match(collectText(tree).join(' '), /可选，默认关闭/)
+  checkbox.props.onChange({ target: { checked: true } })
+  assert.equal(engine.getState().autoEnableCompatible, true)
+  await engine.startBatch()
+  tree = renderView(engine)
+  checkbox = findNode(tree, (node) => node.type === 'input' && node.props.name === 'dshbu-auto-enable')
+  assert.equal(checkbox.props.checked, true)
+  const text = collectText(tree).join(' ')
+  assert.match(text, /自动启用成功 1/)
+  assert.match(text, /已自动启用/)
+  assert.match(text, /更新后已自动启用/)
+})
+
+test('v2 update journal carries auto-enable progress, failures and restart-required results', async () => {
+  const { instrumentUpdateEngine } = plugin.__testing
+  const calls = []
+  const bridge = {
+    begin: async (...args) => { calls.push(['begin', ...args]); return 'op-auto-update' },
+    item: async (...args) => { calls.push(['item', ...args]) },
+    heartbeat: async () => {},
+    finish: async (...args) => { calls.push(['finish', ...args]) },
+  }
+  let state = { batch: null }
+  const listeners = new Set()
+  const engine = {
+    getState: () => state,
+    subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener) },
+    async startBatch() {
+      state = { batch: { phase: 'running', items: [
+        { name: 'one', from: '1.0.0', to: '2.0.0', status: 'updated', detail: '更新成功', autoEnableStatus: 'enabling' },
+        { name: 'two', from: '1.0.0', to: '2.0.0', status: 'pending', autoEnableStatus: 'pending' },
+      ] } }
+      for (const listener of listeners) listener()
+      await new Promise((resolve) => setImmediate(resolve))
+      state = { batch: { phase: 'complete', items: [
+        { name: 'one', from: '1.0.0', to: '2.0.0', status: 'updated', detail: '更新成功', autoEnableStatus: 'failed', autoEnableDetail: '自动启用失败：Host refused' },
+        { name: 'two', from: '1.0.0', to: '2.0.0', status: 'updated', detail: '更新成功', autoEnableStatus: 'restart', autoEnableDetail: '自动启用已保存，需重启' },
+      ] } }
+      for (const listener of listeners) listener()
+      return state.batch
+    },
+  }
+  instrumentUpdateEngine(engine, bridge)
+  await engine.startBatch()
+  assert.ok(calls.some((call) => call[0] === 'item' && call[2] === 0 && call[3].status === 'running'), 'updated is not finalized while auto-enable is still running')
+  assert.ok(calls.some((call) => call[0] === 'item' && call[2] === 0 && call[3].status === 'failed' && /自动启用失败/.test(call[3].error)))
+  assert.ok(calls.some((call) => call[0] === 'item' && call[2] === 1 && call[3].status === 'needs-restart'))
+  const finished = calls.find((call) => call[0] === 'finish')
+  assert.deepEqual(finished[2], { status: 'partial', needsRestart: true, error: '部分插件更新成功，但自动启用未成功。' })
 })

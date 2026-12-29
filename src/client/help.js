@@ -39,13 +39,14 @@ export const GUIDES = [
   {
     id: 'update',
     title: '更新选中的插件',
-    summary: '先看检查方式和兼容性，再选择队列方式、勾选候选并启动更新。',
+    summary: '先看检查方式、队列和自动启用选项，再勾选候选并启动更新。',
     steps: [
       { target: 'update-pane', tab: 'update', title: '先进入「批量更新」', body: '本页只处理有注册表更新候选的插件。「批量更新」「批量管理」「策略与安全工作台」「插件回收站」是同级子页面；真实写入共用互斥锁。', note: '操作指导只高亮目标并给出说明，不会代替你点击或执行任何写入。' },
       { target: 'update-check-mode', tab: 'update', title: '选择检查时机', body: '默认每次进入「批量更新」就检查一次。想保留上次列表、减少等待，可选择「保留最近一次页面结果，手动检查插件状态」，之后用「检查插件状态／重新检查」手动发起查询。', note: '检查只查询候选，不会更新插件。' },
       { target: 'update-check', tab: 'update', title: '等待检查结束', body: '顶部会显示检查进度。需要中止长时间查询时可切到「策略与安全工作台」页，在「运行控制与历史」点「停止更新检查」。它只阻止尚未发出的查询，不会取消已经开始的更新。' },
       { target: 'update-mode', tab: 'update', title: '选择并行或顺序', body: '「并行更新」默认最多保持 3 个在途请求并按原顺序补位；实际安装仍由宿主串行写入。「顺序更新」逐项等待，便于逐项观察。运行开始后不能切换方式或修改勾选。' },
-      { target: 'update-toolbar', tab: 'update', title: '勾选并更新所选', body: '确认候选后，用每行复选框或「全选／全不选」调整选择，再点「更新所选 (N)」。更新策略可能跳过更高版本并选择策略允许的较低版本；预发布、不兼容、弃用版本不会成为候选。', note: '请等本批结束后查看逐项报告；结果未知时不要立即重试同一插件。' },
+      { target: 'update-auto-enable', tab: 'update', title: '按需选择更新后自动启用', body: '此选项默认关闭，不勾选时原本停用的插件即使更新成功也仍保持停用。勾选后，只对本次勾选中、更新前已停用且仍被宿主报告为不兼容、并实际更新成功的第三方候选尝试重新启用；旁边会显示符合提示条件的已勾选数量。原本已启用或普通停用的插件不受影响。', note: '它不会改变 AI 兼容调整、自动批准构建脚本或自动重启 DSH。自动启用有独立的结果与异常提示；结果未知时停止后续派发，不会自动重试。' },
+      { target: 'update-toolbar', tab: 'update', title: '勾选并更新所选', body: '确认候选后，用每行复选框或「全选／全不选」调整选择，再点「更新所选 (N)」。更新策略可能跳过更高版本并选择策略允许的较低版本；预发布、不兼容、弃用版本不会成为候选。更新完成后，逐项报告会在原更新状态旁分别显示自动启用的进度与结果。', note: '请等本批结束后查看逐项报告；结果未知时不要立即重试同一插件。' },
     ],
   },
   {
@@ -60,11 +61,11 @@ export const GUIDES = [
   },
   {
     id: 'repair',
-    badge: '2.6–2.8',
+    badge: '2.6–2.10',
     title: 'AI 兼容修复与手动回退',
-    summary: '2.6–2.8：优先官方兼容更新，没有官方更新时由你确认是否让 AI 调整本地源码；成功的 AI 修复还可显式回退。',
+    summary: '2.6–2.10：优先官方兼容更新，没有官方更新时由你确认是否让 AI 调整本地源码；成功的 AI 修复还可显式回退。面板现在可按需折叠并记住状态。',
     steps: [
-      { target: 'repair-panel', tab: 'workbench', title: '先看 AI 兼容调整', body: '它常驻「策略与安全工作台」顶部，也会出现在「批量更新」的版本兼容性区域。这里同时列出仍启用的不兼容第三方插件，以及此前因不兼容而停用、但仍被宿主标记的第三方插件；停用项会写明成功后请求启用。', note: 'AI 本地修复不是官方版本。受保护项、官方插件、自身插件和普通停用但无不兼容诊断的插件不在此列。' },
+      { target: 'repair-panel', tab: 'workbench', title: '先看 AI 兼容调整', body: '它位于「策略与安全工作台」顶部，也会出现在「批量更新」的版本兼容性区域。点击标题行可折叠或展开，两处入口共用 Host 保存的偏好，刷新或重启后仍记住。这里同时列出仍启用的不兼容第三方插件，以及此前因不兼容而停用、但仍被宿主标记的第三方插件；停用项会写明成功后请求启用。', note: '操作指导只临时展开面板以高亮内容，退出或进入其他步骤后恢复为原来的折叠状态。AI 本地修复不是官方版本；受保护项、官方插件、自身插件和普通停用但无不兼容诊断的插件不在此列。' },
       { target: 'repair-strategy', tab: 'workbench', title: '选择明确处理方式', body: '「官方更新优先；没有官方更新时，允许 AI 本地调整」先用官方兼容版本，确定没有官方更新才调用模型；「直接使用 AI 本地调整」跳过官方查询和安装；「仅安装官方兼容版本」完全不调用 AI、不修改源码。处理方式保存在 Host，启动前的确认框会说明影响。', note: 'AI 使用当前 DSH 配置的默认模型，不会切换模型或授予工具。任务进行中不能切换方式；更改只影响之后的新任务。' },
       { target: 'repair-candidates', tab: 'workbench', title: '检查并勾选不兼容插件', body: '先完成一次插件检查，本区域会列出可修复的不兼容第三方插件，或提示尚未检查。用每项复选框、全选或全不选调整名单；一次最多处理 50 个，按清单顺序逐个进行。已停用项会标注「已停用，成功后请求启用」。', note: '未知或未完成的扫描不等于没有不兼容问题。普通更新候选不会被自动加入兼容调整名单。' },
       { target: 'repair-run', tab: 'workbench', title: '确认后一键兼容调整', body: '点击「一键兼容调整 (N)」，阅读确认框中的模式、数量、停用项数量及源码是否发送给模型后再确认。运行中可请求取消：停止尚未开始的项目并中止当前模型调用，已经开始的官方更新不会撤销。', note: '官方更新仍先查询稳定兼容版本，查询遇到网络或未知错误不会降级为 AI。这个指导只高亮按钮，不会点击或确认。' },
@@ -298,11 +299,12 @@ export function HelpCenter({ mode = null, onClose, onPreviewTab, onPreviewView, 
     const step = guide.steps[tour.index]
     onPreviewTab?.(step.tab || null)
     onPreviewView?.(step.manageView || null)
-    onPreviewWorkbench?.(
-      step.tab === 'workbench' && typeof step.target === 'string' && step.target.startsWith('workbench-')
+    const workbenchTarget = step.tab === 'workbench' && typeof step.target === 'string'
+      ? step.target.startsWith('workbench-')
         ? step.target.slice('workbench-'.length)
-        : null,
-    )
+        : step.target.startsWith('repair-') ? 'repair' : null
+      : null
+    onPreviewWorkbench?.(workbenchTarget)
     let cancelled = false
     let timer = null
     let retry = null
